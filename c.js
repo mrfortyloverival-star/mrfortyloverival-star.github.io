@@ -1,0 +1,655 @@
+// ==UserScript==
+// @name         Chess.com Hints
+// @namespace    local
+// @version      3.8
+// @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
+// @match        https://www.chess.com/*
+// @match        https://chess.com/*
+// @run-at       document-idle
+// @grant        none
+// @sandbox      raw
+// ==/UserScript==
+
+(async function chessHintsMain() {
+  // Save a copy of this script in the browser, so next time you only need to type:  eval(localStorage.ch)
+  try { localStorage.setItem('ch', '(' + chessHintsMain.toString() + ')()'); } catch (e) {}
+  if (window.__chessHints) window.__chessHints.destroy();
+
+  // under Tampermonkey the script starts while the page is still loading: wait for it to settle first
+  if (document.readyState !== 'complete') await new Promise(r => window.addEventListener('load', r, { once: true }));
+  await new Promise(r => setTimeout(r, 2000));
+  if (window.__chessHints) return;
+
+  // ---- settings ----
+  const SF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js';
+  const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+  const LINES = 8;                         // how many top moves the engine finds
+  const ELO_MIN = 1400, ELO_MAX = 4000;
+  const SLIP_MAX = 70;                     // a small mistake loses at most 0.7 pawns compared with the best move
+  const OBV_DEPTH = 8, OBV_GAP = 150;      // obvious move = top move leads by 1.5 pawns at depth 8
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  const S = {
+    color: 'w', colorTouched: false, auto: true, elo: 2000,
+    pick: '1',                             // '1'..'5' = which ranked move, 'random' = random of top 3
+    busy: false, boardEl: null, orient: 'w', timer: null, appliedElo: null,
+    analyzedKey: '', sug: null, lastR: null, dead: false,
+    dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
+    fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
+    real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
+  };
+  let worker = null, lineCb = null, failCb = null;
+
+  // ---- panel UI ----
+  const style = document.createElement('style');
+  style.textContent = `
+    #chint{--a:#3ddc97;--a2:#17694a;--rgb:61,220,151;
+      position:fixed;right:16px;bottom:16px;width:410px;z-index:2147483647;color:#c9ccd6;background:#0e0f13;
+      border:1px solid #24262f;border-radius:7px;overflow:hidden;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;
+      box-shadow:0 12px 34px rgba(0,0,0,.55);user-select:none}
+    #chint[data-theme=water]{--a:#4db8ff;--a2:#17568a;--rgb:77,184,255}
+    #chint[data-theme=flame]{--a:#ff7a3d;--a2:#a33a12;--rgb:255,122,61}
+    #chint[data-theme=thunder]{--a:#ffd23f;--a2:#8a6a00;--rgb:255,210,63}
+    #chint[data-theme=mist]{--a:#4fe0d0;--a2:#12706a;--rgb:79,224,208}
+    #chint[data-theme=purple]{--a:#a78bfa;--a2:#4c3a99;--rgb:167,139,250}
+    #chint::before{content:"";display:block;height:2px;background:linear-gradient(90deg,var(--a),var(--a2))}
+    #chint .hd{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:#13141a;
+      border-bottom:1px solid #24262f;cursor:move}
+    #chint .hd b{color:#fff;font-size:13px;letter-spacing:.3px}
+    #chint .hd b u{text-decoration:none;color:var(--a)}
+    #chint .hd em{font-style:normal;color:#6b6f7c;font-size:10px;margin-left:8px}
+    #chint .wrap{display:flex;min-height:318px}
+    #chint .side{width:96px;flex:none;background:#111217;border-right:1px solid #24262f;padding:6px 0;display:flex;flex-direction:column}
+    #chint .side button{display:block;width:100%;text-align:left;padding:8px 12px;background:none;border:0;border-left:2px solid transparent;
+      border-radius:0;color:#7d8190;font:inherit;cursor:pointer}
+    #chint .side button:hover{color:#c9ccd6;background:#ffffff08}
+    #chint .side button.act{color:var(--a);border-left-color:var(--a);background:rgba(var(--rgb),.1)}
+    #chint .pg{flex:1;min-width:0;padding:10px 12px;display:none}
+    #chint .pg.show{display:block}
+    #chint .sec{color:#6b6f7c;font-size:10px;letter-spacing:1.5px;text-transform:uppercase;margin:2px 0 7px;
+      padding-bottom:4px;border-bottom:1px solid #1d1f27}
+    #chint .sec:not(:first-child){margin-top:12px}
+    #chint .row{display:flex;gap:6px;margin:7px 0;align-items:center;min-height:22px}
+    #chint .lbl{flex:1;color:#c9ccd6}
+    #chint .btn{flex:1;background:#191b22;color:#c9ccd6;border:1px solid #2a2d38;border-radius:4px;padding:5px 8px;cursor:pointer;font:inherit}
+    #chint .btn:hover{border-color:rgba(var(--rgb),.6)}
+    #chint .btn.on{background:rgba(var(--rgb),.16);border-color:var(--a);color:var(--a)}
+    #chint button.x{padding:0 6px;background:none;border:0;color:#7d8190;cursor:pointer;font:inherit;font-size:14px}
+    #chint button.x:hover{color:#fff}
+    #chint .tg{flex:none;width:32px;height:16px;border-radius:9px;background:#262933;border:0;position:relative;cursor:pointer;padding:0;transition:background .12s}
+    #chint .tg::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#7d8190;transition:left .12s,background .12s}
+    #chint .tg.on{background:rgba(var(--rgb),.35)}
+    #chint .tg.on::after{left:18px;background:var(--a)}
+    #chint select{flex:none;width:150px;background:#191b22;color:#c9ccd6;border:1px solid #2a2d38;border-radius:4px;padding:4px;font:inherit}
+    #chint input[type=range]{flex:none;width:110px;accent-color:var(--a)}
+    #chint .val{width:38px;text-align:right;color:var(--a);font-variant-numeric:tabular-nums}
+    #chint .txt{flex:none;width:150px;box-sizing:border-box;background:#191b22;color:#c9ccd6;border:1px solid #2a2d38;border-radius:4px;padding:4px 6px;font:inherit;user-select:text}
+    #chint .txt:focus{outline:0;border-color:var(--a)}
+    #chint .fprev{width:24px;height:24px;border-radius:4px;object-fit:cover;background:#191b22;border:1px solid #2a2d38;flex:none}
+    #chint .row .btn{flex:none}
+    #chint .row .btn[data-c],#chint #ch-now,#chint #ch-clear{flex:1}
+    #chint .box{background:#13141a;border:1px solid #24262f;border-radius:5px;padding:9px 8px;margin-bottom:6px}
+    #chint .big{font-size:24px;font-weight:700;text-align:center;color:var(--a);letter-spacing:.5px}
+    #chint .sub{text-align:center;color:#7d8190;font-size:11px;min-height:15px}
+    #chint .list{font-variant-numeric:tabular-nums}
+    #chint .list div{display:flex;gap:8px;padding:4px 7px;border-left:2px solid transparent;cursor:pointer}
+    #chint .list div:hover{background:#ffffff0a}
+    #chint .list div.pick{background:rgba(var(--rgb),.14);color:var(--a);border-left-color:var(--a)}
+    #chint .list .n{width:24px;color:#6b6f7c}
+    #chint .list .m{flex:1}
+    #chint-arrow{position:fixed;pointer-events:none;z-index:2147483646}`;
+
+  const panel = document.createElement('div');
+  panel.id = 'chint';
+  panel.innerHTML = `
+    <div class="hd"><span><b>chess<u>hints</u></b><em>v3.8 \u00b7 RShift = hide</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
+    <div class="wrap" id="ch-body">
+      <div class="side">
+        <button data-tab="main" class="act">Main</button>
+        <button data-tab="moves">Moves</button>
+        <button data-tab="visual">Visuals</button>
+        <button data-tab="profile">Profile</button>
+        <button data-tab="config">Config</button>
+      </div>
+      <div class="pg show" data-pg="main">
+        <div class="sec">Suggestion</div>
+        <div class="box" id="ch-hero">
+          <div class="big" id="ch-best">\u2013</div>
+          <div class="sub" id="ch-eval"></div>
+        </div>
+        <div class="sub" id="ch-status">Starting engine\u2026</div>
+        <div class="sub" id="ch-dbg" style="font-size:10px;word-break:break-all"></div>
+        <div class="sec">Controls</div>
+        <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
+        <div class="row"><span class="lbl">Play as</span><button class="btn" data-c="w">White</button><button class="btn" data-c="b">Black</button></div>
+        <div class="row"><button class="btn" id="ch-now">Suggest now</button><button class="btn" id="ch-clear">Clear arrow</button></div>
+      </div>
+      <div class="pg" data-pg="moves">
+        <div class="sec">Top moves (click to show)</div>
+        <div class="list" id="ch-list"></div>
+        <div class="sec">Pick</div>
+        <div class="row"><span class="lbl">Show move</span><select id="ch-pick">
+          <option value="1">Best move</option>
+          <option value="2">2nd best</option>
+          <option value="3">3rd best</option>
+          <option value="4">4th best</option>
+          <option value="5">5th best</option>
+          <option value="random">Random of top 3</option>
+        </select></div>
+      </div>
+      <div class="pg" data-pg="visual">
+        <div class="sec">Visuals</div>
+        <div class="row"><span class="lbl">Accent</span><select id="ch-theme">
+          <option value="forest">Green</option>
+          <option value="water">Blue</option>
+          <option value="flame">Orange</option>
+          <option value="thunder">Gold</option>
+          <option value="mist">Teal</option>
+          <option value="purple">Purple</option>
+        </select></div>
+        <div class="row"><span class="lbl">Board arrow</span><button class="tg on" id="ch-arr"></button></div>
+      </div>
+      <div class="pg" data-pg="profile">
+        <div class="sec">Fake profile (only you see it)</div>
+        <div class="row"><span class="lbl">Enabled</span><button class="tg" id="ch-fk"></button></div>
+        <div class="sec">You</div>
+        <div class="row"><span class="lbl">Name</span><input class="txt" data-f="name" type="text" maxlength="25" placeholder="leave empty = real"></div>
+        <div class="row"><span class="lbl">Elo</span><input class="txt" data-f="elo" type="number" min="0" max="9999" placeholder="e.g. 2800"></div>
+        <div class="row"><span class="lbl">Picture</span><img class="fprev" data-p="pic" alt=""><button class="btn" data-up="pic">Upload</button><button class="btn" data-del="pic">Remove</button></div>
+        <div class="sec">Opponent</div>
+        <div class="row"><span class="lbl">Name</span><input class="txt" data-f="oname" type="text" maxlength="25" placeholder="leave empty = real"></div>
+        <div class="row"><span class="lbl">Elo</span><input class="txt" data-f="oelo" type="number" min="0" max="9999" placeholder="e.g. 3200"></div>
+        <div class="row"><span class="lbl">Picture</span><img class="fprev" data-p="opic" alt=""><button class="btn" data-up="opic">Upload</button><button class="btn" data-del="opic">Remove</button></div>
+        <input id="ch-ffile" type="file" accept="image/*" style="display:none">
+        <div class="sub" style="text-align:left">Changes what this browser shows. Your real account and what other players see stay the same.</div>
+      </div>
+      <div class="pg" data-pg="config">
+        <div class="sec">Engine</div>
+        <div class="row"><span class="lbl">Skill</span><input id="ch-elo" type="range" min="1400" max="4000" step="10" value="2000"><span class="val" id="ch-elov">2000</span></div>
+        <div class="row"><span class="lbl">Small mistakes</span><input id="ch-miss" type="range" min="0" max="50" step="5" value="0"><span class="val" id="ch-missv">0%</span></div>
+        <div class="sub" style="text-align:left;margin-bottom:8px">How often the suggestion is a slightly worse move (at most 0.7 pawns worse). Never a blunder, never on obvious moves or mates.</div>
+        <div class="sub" style="text-align:left">Higher skill thinks longer (0.8 to 3 s). Obvious moves answer early.</div>
+      </div>
+    </div>`;
+  document.documentElement.append(style, panel);
+
+  // arrow overlay drawn on top of the board (clicks pass straight through it)
+  const arrow = document.createElementNS(SVG_NS, 'svg');
+  arrow.id = 'chint-arrow';
+  arrow.style.display = 'none';
+  document.documentElement.append(arrow);
+
+  const $ = id => panel.querySelector('#' + id);
+  const setStatus = t => { $('ch-status').textContent = t; };
+  const paintColor = () => panel.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === S.color));
+  const paintAuto = () => {
+    $('ch-auto').classList.toggle('on', S.auto);
+  };
+
+  // drag by header
+  let drag = null;
+  const mm = e => { if (!drag) return; panel.style.left = (e.clientX - drag.dx) + 'px'; panel.style.top = (e.clientY - drag.dy) + 'px'; panel.style.right = panel.style.bottom = 'auto'; };
+  const mu = () => { drag = null; };
+  panel.querySelector('.hd').addEventListener('mousedown', e => {
+    if (e.target.closest('button')) return;
+    const r = panel.getBoundingClientRect(); drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+  });
+  window.addEventListener('mousemove', mm);
+  window.addEventListener('mouseup', mu);
+
+  // Right Shift hides / shows the whole menu
+  const onKey = e => { if (e.code === 'ShiftRight') panel.style.display = panel.style.display === 'none' ? '' : 'none'; };
+  window.addEventListener('keydown', onKey);
+  const onResize = () => { if (S.sug) drawArrow(S.sug.move); };
+  window.addEventListener('resize', onResize);
+
+  window.__chessHints = {
+    S,
+    destroy() {
+      S.dead = true;
+      clearInterval(S.timer);
+      window.removeEventListener('mousemove', mm);
+      window.removeEventListener('mouseup', mu);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKey);
+      if (worker) worker.terminate();
+      restoreFake();
+      panel.remove(); arrow.remove(); style.remove(); window.__chessHints = null;
+    }
+  };
+
+  // ---- board reading (chess.com) ----
+  const squareOf = el => {
+    const sq = [...el.classList].find(x => /^square-\d{2}$/.test(x));
+    return sq ? String.fromCharCode(96 + +sq[7]) + sq[8] : null;
+  };
+
+  function readBoard() {
+    const cb = document.querySelector('wc-chess-board, chess-board');
+    if (!cb) return null;
+    S.boardEl = cb;
+    S.orient = cb.classList.contains('flipped') ? 'b' : 'w';
+    const pieces = {};
+    for (const p of cb.querySelectorAll('.piece')) {
+      const code = [...p.classList].find(x => /^[wb][pnbrqk]$/.test(x));
+      const sq = squareOf(p);
+      if (!code || !sq) continue;
+      pieces[sq] = code[0] === 'w' ? code[1].toUpperCase() : code[1];
+    }
+    return pieces;
+  }
+
+  // Who made the last move? Uses chess.com's last-move highlight. Returns 'w', 'b', or null if unknown.
+  function lastMover(b) {
+    const cb = document.querySelector('wc-chess-board, chess-board');
+    if (!cb) return null;
+    for (const h of cb.querySelectorAll('.highlight')) {
+      const sq = squareOf(h);
+      const p = sq && b[sq];
+      if (p) return p === p.toUpperCase() ? 'w' : 'b';
+    }
+    return null;
+  }
+
+  // true = my turn, false = opponent's turn, null = can't tell
+  function isMyTurn(b) {
+    const lm = lastMover(b);
+    if (lm) return lm !== S.color;
+    if (placementOf(b) === START) return S.color === 'w';
+    return null;
+  }
+
+  function placementOf(b) {
+    if (!b) return '';
+    const rows = [];
+    for (let r = 8; r >= 1; r--) {
+      let row = '', e = 0;
+      for (let f = 0; f < 8; f++) {
+        const p = b[String.fromCharCode(97 + f) + r];
+        if (!p) e++; else { if (e) { row += e; e = 0; } row += p; }
+      }
+      if (e) row += e;
+      rows.push(row);
+    }
+    return rows.join('/');
+  }
+
+  function fenFor(b, side) {
+    // castling rights approximated from king/rook home squares
+    let c = '';
+    if (b.e1 === 'K') { if (b.h1 === 'R') c += 'K'; if (b.a1 === 'R') c += 'Q'; }
+    if (b.e8 === 'k') { if (b.h8 === 'r') c += 'k'; if (b.a8 === 'r') c += 'q'; }
+    return `${placementOf(b)} ${side} ${c || '-'} - 0 1`;
+  }
+
+  // ---- Stockfish engine (runs in a worker) ----
+  function engineInit() {
+    return new Promise((resolve, reject) => {
+      if (worker) { try { worker.terminate(); } catch (e) {} }
+      worker = null; lineCb = null; failCb = null; S.appliedElo = null;
+      let w;
+      try {
+        const url = URL.createObjectURL(new Blob([`importScripts("${SF_URL}")`], { type: 'text/javascript' }));
+        w = new Worker(url);
+      } catch (e) { return reject(e); }
+      const t = setTimeout(() => reject(new Error('engine did not start')), 20000);
+      w.onmessage = e => { S.dbgN++; S.dbgLast = String(e.data).slice(0, 70); if (lineCb) lineCb(String(e.data)); };
+      w.onerror = e => {
+        const err = new Error(e.message || 'engine crashed');
+        clearTimeout(t); reject(err);
+        if (failCb) failCb(err);
+      };
+      lineCb = l => {
+        if (!l.startsWith('uciok')) return;
+        lineCb = l2 => {
+          if (!l2.startsWith('readyok')) return;
+          lineCb = null;
+          clearTimeout(t);
+          w.postMessage('setoption name MultiPV value ' + LINES);
+          worker = w;
+          resolve();
+        };
+        w.postMessage('isready');
+      };
+      w.postMessage('uci');
+    });
+  }
+
+  // Skill slider -> Stockfish "Skill Level" 0..20 (1400 = level 0, 4000 = level 20, full strength)
+  function applyStrength() {
+    if (S.appliedElo === S.elo) return;
+    S.appliedElo = S.elo;
+    const skill = Math.round((S.elo - ELO_MIN) / (ELO_MAX - ELO_MIN) * 20);
+    worker.postMessage('setoption name Skill Level value ' + skill);
+  }
+
+  // Think time grows with skill: ~0.8s at 1400, ~3s at 4000
+  const thinkMs = () => Math.min(3000, Math.round(800 + (S.elo - ELO_MIN) * 0.85));
+
+  // Returns { best, depth, cands } \u2014 cands = top moves in order, each with cp/mate score.
+  // Rejects if the engine crashes or gives no answer in time, so the panel can never stay on "Thinking".
+  // safe = plain search: one line, no skill option, fixed depth (used after a failed normal search)
+  function analyze(fen, safe) {
+    return new Promise((resolve, reject) => {
+      if (safe) {
+        worker.postMessage('setoption name MultiPV value 1');
+        S.appliedElo = S.elo;               // skip the Skill Level option
+      } else applyStrength();
+      const ms = thinkMs();
+      S.dbgN = 0; S.dbgLast = '';
+      const pvs = {};
+      let obvious = false;
+      const val = p => p.cp != null ? p.cp : (p.mate > 0 ? 10000 : -10000);
+      const done = () => { clearTimeout(t); lineCb = null; failCb = null; };
+      const t = setTimeout(() => { done(); reject(new Error('engine gave no answer')); }, ms + 5000);
+      failCb = err => { done(); reject(err); };
+      lineCb = line => {
+        if (line.startsWith('info') && line.includes(' pv ')) {
+          const mp = /multipv (\d+)/.exec(line);
+          const k = mp ? +mp[1] : 1;
+          const d = /depth (\d+)/.exec(line), cp = /score cp (-?\d+)/.exec(line), mt = /score mate (-?\d+)/.exec(line);
+          const p = pvs[k] || (pvs[k] = {});
+          if (d) p.depth = +d[1];
+          if (cp) { p.cp = +cp[1]; p.mate = null; }
+          if (mt) { p.mate = +mt[1]; p.cp = null; }
+          p.move = line.split(' pv ')[1].split(' ')[0];
+          // obvious move: only one legal move, or the top move is 1.5+ pawns better than the next one.
+          // Stop thinking and answer right away.
+          const p1 = pvs[1], p2 = pvs[2];
+          if (!obvious && !safe && p1 && p1.depth >= OBV_DEPTH &&
+              (p2 ? p2.depth === p1.depth && val(p1) - val(p2) >= OBV_GAP : p1.depth > OBV_DEPTH)) {
+            obvious = true;
+            worker.postMessage('stop');
+          }
+        } else if (line.startsWith('bestmove')) {
+          done();
+          const cands = [];
+          for (let k = 1; k <= LINES; k++) {
+            const p = pvs[k];
+            if (p && p.move && !cands.some(c => c.move === p.move)) cands.push({ move: p.move, cp: p.cp, mate: p.mate });
+          }
+          resolve({ best: line.split(' ')[1], depth: (pvs[1] || {}).depth || 0, cands, obvious });
+        }
+      };
+      worker.postMessage('position fen ' + fen);
+      worker.postMessage(safe ? 'go depth 10' : 'go depth 18 movetime ' + ms);
+    });
+  }
+
+  // Which move to show, based on the Move setting.
+  function pickIndex(r) {
+    const n = r.cands.length;
+    if (!n) return -1;
+    r.slip = -1;
+    // small mistake: sometimes show a slightly worse move instead of the best one.
+    // Never when the move is obvious, when there is a forced mate, or when the worse move would lose more than SLIP_MAX.
+    if (S.pick === '1' && S.miss > 0 && !r.obvious && r.cands[0].cp != null && Math.random() * 100 < S.miss) {
+      const top = r.cands[0].cp, ok = [];
+      r.cands.forEach((c, i) => { if (i && c.cp != null && top - c.cp > 0 && top - c.cp <= SLIP_MAX) ok.push(i); });
+      if (ok.length) return (r.slip = ok[Math.floor(Math.random() * ok.length)]);
+    }
+    if (S.pick === 'random') return Math.floor(Math.random() * Math.min(3, n));
+    return Math.min(+S.pick, n) - 1;          // if there are fewer moves than asked, use the last one
+  }
+
+  // ---- display ----
+  const moveText = m => m.slice(0, 2) + ' \u2192 ' + m.slice(2, 4) + (m.length > 4 ? ' =' + m[4].toUpperCase() : '');
+  const scoreText = c => c.mate != null ? (c.mate > 0 ? 'M' : '-M') + Math.abs(c.mate)
+    : c.cp != null ? (c.cp > 0 ? '+' : '') + (c.cp / 100).toFixed(2) : '';
+  const rankText = i => ['Best', '2nd', '3rd', '4th', '5th'][i] || (i + 1) + 'th';
+
+  function render(r, idx) {
+    const c = r.cands[idx];
+    const big = $('ch-best');
+    big.textContent = c ? moveText(c.move) : '\u2013';
+    big.classList.remove('cut'); void big.offsetWidth; if (c) big.classList.add('cut');
+    $('ch-hero').classList.toggle('cut', !!c);
+    $('ch-eval').textContent = c ? `${r.obvious && idx === 0 ? 'Obvious move \u00b7 ' : ''}${idx === r.slip ? 'Small mistake \u00b7 ' : ''}${rankText(idx)} move \u00b7 ${scoreText(c)} \u00b7 depth ${r.depth}` : '';
+    $('ch-list').innerHTML = r.cands.map((m, i) =>
+      `<div data-i="${i}" class="${i === idx ? 'pick' : ''}"><span class="n">${i + 1}.</span><span class="m">${moveText(m.move)}</span><span>${scoreText(m)}</span></div>`
+    ).join('');
+  }
+
+  // clicking a move in the list shows that one on the board
+  $('ch-list').addEventListener('click', e => {
+    const row = e.target.closest('[data-i]');
+    if (!row || !S.lastR || !S.sug) return;
+    const i = +row.dataset.i;
+    S.sug.move = S.lastR.cands[i].move;
+    render(S.lastR, i);
+    drawArrow(S.sug.move);
+  });
+
+  function clearSuggestion() {
+    S.sug = null;
+    arrow.style.display = 'none';
+  }
+
+  // centre of a square, relative to the board's top-left corner
+  function local(sq, size) {
+    let f = sq.charCodeAt(0) - 97, rk = 8 - Number(sq[1]);
+    if (S.orient === 'b') { f = 7 - f; rk = 7 - rk; }
+    return { x: (f + 0.5) * size, y: (rk + 0.5) * size };
+  }
+
+  function drawArrow(move) {
+    if (!move || !S.boardEl || !S.arrowOn) { arrow.style.display = 'none'; return; }
+    const r = S.boardEl.getBoundingClientRect(), size = r.width / 8;
+    arrow.style.display = '';
+    arrow.style.left = r.left + 'px';
+    arrow.style.top = r.top + 'px';
+    arrow.style.width = r.width + 'px';
+    arrow.style.height = r.height + 'px';
+    arrow.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
+    const a = local(move.slice(0, 2), size), b = local(move.slice(2, 4), size);
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    // blade-shaped arrow: wide at the start square, sharp point at the target, glowing in the style colour
+    const col = getComputedStyle(panel).getPropertyValue('--rgb').trim() || '53,201,160';
+    const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len, w = size * 0.13;
+    const tx = b.x - (b.x - a.x) / len * size * 0.12, ty = b.y - (b.y - a.y) / len * size * 0.12;
+    arrow.innerHTML = `
+      <rect x="${a.x - size / 2}" y="${a.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},.18)"/>
+      <rect x="${b.x - size / 2}" y="${b.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},.3)"/>
+      <polygon points="${a.x + nx * w},${a.y + ny * w} ${tx},${ty} ${a.x - nx * w},${a.y - ny * w}" fill="rgba(${col},.85)"/>
+      <circle cx="${a.x}" cy="${a.y}" r="${w}" fill="rgba(${col},.85)"/>`;
+  }
+
+  // ---- suggest ----
+  const keyOf = b => placementOf(b) + ' ' + S.color + ' ' + S.elo;
+
+  async function suggest(force) {
+    if (S.busy || !worker) return;
+    const b = readBoard();
+    if (!b) { setStatus('No board found on this page'); return; }
+    const key = keyOf(b);
+    if (!force && key === S.analyzedKey) return;
+    S.busy = true;
+    S.analyzedKey = key;
+    setStatus('Thinking\u2026');
+    try {
+      let r;
+      try {
+        r = await analyze(fenFor(b, S.color), S.safe);
+        $('ch-dbg').textContent = '';
+      } catch (e) {
+        // engine stuck or crashed: start a fresh one and retry with the plain search
+        const first = `try1: ${S.dbgN} lines, last "${S.dbgLast}"`;
+        $('ch-dbg').textContent = first;
+        setStatus('Engine stuck \u2013 restarting\u2026');
+        await engineInit();
+        try {
+          r = await analyze(fenFor(b, S.color), true);
+          S.safe = true;                    // plain search works here: keep using it
+          $('ch-dbg').textContent = first + ' \u00b7 plain search OK';
+        } catch (e2) {
+          $('ch-dbg').textContent = first + ` \u00b7 try2: ${S.dbgN} lines, last "${S.dbgLast}" \u00b7 ${navigator.hardwareConcurrency}cpu coi=${self.crossOriginIsolated}`;
+          throw e2;
+        }
+      }
+      if (S.dead) return;
+      const now = readBoard();
+      if (!now || keyOf(now) !== key) { setStatus('Position changed \u2013 rethinking'); S.analyzedKey = ''; return; }
+      if (!r.cands.length) { clearSuggestion(); S.lastR = null; render({ cands: [], depth: 0 }, -1); setStatus('No legal moves'); return; }
+      const idx = pickIndex(r);
+      S.lastR = r;
+      S.sug = { key, move: r.cands[idx].move };
+      render(r, idx);
+      drawArrow(S.sug.move);
+      setStatus(r.obvious ? 'Obvious move \u2013 answered early' : 'Suggestion ready \u2013 click a move to show it');
+    } catch (e) {
+      setStatus('Engine error: ' + e.message + ' \u2013 press Suggest now');
+      console.error('[chess hints]', e, fenFor(b, S.color));
+    } finally { S.busy = false; }
+  }
+
+  // ---- fake profile: swaps your name / rating / picture on this page only (nothing is sent to chess.com) ----
+  function restoreFake() {
+    document.querySelectorAll('[data-ch-name]').forEach(e => { e.textContent = e.dataset.chName; delete e.dataset.chName; });
+    document.querySelectorAll('[data-ch-elo]').forEach(e => { e.textContent = e.dataset.chElo; delete e.dataset.chElo; });
+    document.querySelectorAll('[data-ch-made]').forEach(e => e.remove());
+    document.querySelectorAll('img[data-ch-src]').forEach(e => {
+      e.src = e.dataset.chSrc; if (e.dataset.chSet) e.srcset = e.dataset.chSet;
+      delete e.dataset.chSrc; delete e.dataset.chSet;
+    });
+  }
+  // root = that player's bar next to the board; real = remembered real name / picture of that player
+  function applySide(root, name, elo, pic, real) {
+    const nameEl = document.querySelector(root + ' [data-user-block-part="username"]');
+    if (nameEl && !nameEl.dataset.chName && nameEl.textContent.trim() !== name) real.name = nameEl.textContent.trim();
+    const av = document.querySelector(root + ' img.cc-avatar-img');
+    if (av && !av.dataset.chSrc && av.src !== pic) real.pic = av.src;
+
+    if (name && real.name) {
+      const sel = '[data-user-block-part="username"], [data-test-element="user-tagline-username"], .user-username-component, .sidebar-link-text, .home-username-link';
+      for (const e of document.querySelectorAll(sel)) {
+        if (e.children.length || e.textContent.trim() !== real.name) continue;
+        e.dataset.chName = real.name; e.textContent = name;
+      }
+    }
+    if (elo !== '' && nameEl) {
+      const txt = ' (' + elo + ') ';
+      let r = nameEl.parentElement.querySelector('[data-user-block-part="rating"]');
+      if (!r) {
+        r = document.createElement('div');
+        r.className = 'cc-text-medium cc-user-rating-white'; r.dataset.userBlockPart = 'rating'; r.dataset.chMade = '1';
+        nameEl.after(r);
+      }
+      if (r.textContent !== txt) { if (!r.dataset.chMade && !r.dataset.chElo) r.dataset.chElo = r.textContent; r.textContent = txt; }
+    }
+    if (pic && real.pic) {
+      for (const e of document.querySelectorAll('img')) {
+        if (e.src !== real.pic || e.closest('#chint')) continue;
+        e.dataset.chSrc = e.src; if (e.srcset) { e.dataset.chSet = e.srcset; e.removeAttribute('srcset'); }
+        e.src = pic;
+      }
+    }
+  }
+  function applyFake() {
+    const F = S.fake;
+    if (!F.on) return;
+    applySide('#board-layout-player-bottom', F.name, F.elo, F.pic, S.real.me);
+    applySide('#board-layout-player-top', F.oname, F.oelo, F.opic, S.real.opp);
+  }
+  const saveFake = () => { try { localStorage.setItem('chessHintsFake', JSON.stringify(S.fake)); } catch (e) {} };
+  const refreshFake = () => { restoreFake(); saveFake(); applyFake(); };
+
+  // ---- loop: keep the arrow on the board, suggest when it's my turn ----
+  function tick() {
+    applyFake();
+    const b = readBoard();
+    if (!b) { arrow.style.display = 'none'; return; }
+    if (!S.colorTouched && S.color !== S.orient) { S.color = S.orient; paintColor(); }
+    const key = keyOf(b);
+
+    // arrow only while the position it was made for is still on the board
+    if (S.sug && S.sug.key === key) drawArrow(S.sug.move);
+    else if (S.sug) clearSuggestion();
+
+    if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
+    if (!S.auto || S.busy) return;
+    if (isMyTurn(b) === false) { if (!S.sug) setStatus('Opponent to move\u2026'); return; }
+    suggest(false);
+  }
+
+  // ---- wire up controls ----
+  panel.querySelectorAll('[data-c]').forEach(b => b.onclick = () => {
+    S.color = b.dataset.c; S.colorTouched = true; paintColor(); clearSuggestion();
+  });
+  $('ch-min').onclick = () => { const b = $('ch-body'); b.style.display = b.style.display === 'none' ? '' : 'none'; };
+  $('ch-x').onclick = () => window.__chessHints.destroy();
+  $('ch-pick').onchange = e => {
+    S.pick = e.target.value;
+    // re-pick from the moves already found, no need to think again
+    if (S.lastR && S.sug) {
+      const idx = pickIndex(S.lastR);
+      S.sug.move = S.lastR.cands[idx].move;
+      render(S.lastR, idx);
+      drawArrow(S.sug.move);
+    }
+  };
+  panel.querySelectorAll('[data-tab]').forEach(t => t.onclick = () => {
+    panel.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('act', x === t));
+    panel.querySelectorAll('[data-pg]').forEach(x => x.classList.toggle('show', x.dataset.pg === t.dataset.tab));
+  });
+  $('ch-arr').onclick = e => { S.arrowOn = !S.arrowOn; e.target.classList.toggle('on', S.arrowOn); drawArrow(S.sug && S.sug.move); };
+  try { Object.assign(S.fake, JSON.parse(localStorage.getItem('chessHintsFake') || '{}')); } catch (e) {}
+  $('ch-fk').classList.toggle('on', S.fake.on);
+  panel.querySelectorAll('[data-f]').forEach(i => {
+    i.value = S.fake[i.dataset.f];
+    i.oninput = () => { S.fake[i.dataset.f] = i.value.trim(); refreshFake(); };
+  });
+  const paintPics = () => panel.querySelectorAll('[data-p]').forEach(im => {
+    const v = S.fake[im.dataset.p];
+    if (v) im.src = v; else im.removeAttribute('src');
+  });
+  paintPics();
+  $('ch-fk').onclick = e => { S.fake.on = !S.fake.on; e.target.classList.toggle('on', S.fake.on); refreshFake(); };
+  let upKey = 'pic';
+  panel.querySelectorAll('[data-up]').forEach(b => b.onclick = () => { upKey = b.dataset.up; $('ch-ffile').click(); });
+  panel.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { S.fake[b.dataset.del] = ''; paintPics(); refreshFake(); });
+  $('ch-ffile').onchange = e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const im = new Image();
+    im.onload = () => {
+      // shrink to a 160px square so it fits in storage
+      const c = document.createElement('canvas'); c.width = c.height = 160;
+      const m = Math.min(im.width, im.height);
+      c.getContext('2d').drawImage(im, (im.width - m) / 2, (im.height - m) / 2, m, m, 0, 0, 160, 160);
+      S.fake[upKey] = c.toDataURL('image/jpeg', 0.85);
+      URL.revokeObjectURL(im.src);
+      paintPics(); refreshFake();
+    };
+    im.src = URL.createObjectURL(f);
+    e.target.value = '';
+  };
+  // typing in the menu must not trigger chess.com keyboard shortcuts
+  panel.addEventListener('keydown', e => e.stopPropagation());
+  const setTheme = t => {
+    S.theme = t; panel.dataset.theme = t; $('ch-theme').value = t;
+    try { localStorage.setItem('chessHintsTheme', t); } catch (e) {}
+    if (S.sug) drawArrow(S.sug.move);
+  };
+  $('ch-theme').onchange = e => setTheme(e.target.value);
+  try { const t = localStorage.getItem('chessHintsTheme'); if (t && $('ch-theme').querySelector(`[value="${t}"]`)) setTheme(t); } catch (e) {}
+  $('ch-miss').oninput = e => { S.miss = +e.target.value; $('ch-missv').textContent = S.miss + '%'; };
+  $('ch-elo').oninput = e => { S.elo = +e.target.value; $('ch-elov').textContent = S.elo; };
+  $('ch-elo').onchange = () => clearSuggestion();
+  $('ch-now').onclick = () => suggest(true);
+  $('ch-clear').onclick = () => clearSuggestion();
+  $('ch-auto').onclick = () => { S.auto = !S.auto; paintAuto(); if (!S.auto) setStatus('Auto-suggest off \u2013 press Suggest now'); };
+
+  // ---- start ----
+  readBoard();
+  S.color = S.orient;
+  paintColor();
+  paintAuto();
+  try {
+    await engineInit();
+    setStatus('Ready');
+  } catch (e) {
+    setStatus('Engine failed: ' + e.message);
+    console.error('[chess hints]', e);
+  }
+  S.timer = setInterval(tick, 500);
+})();
