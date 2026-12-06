@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      3.9
+// @version      4.0
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -44,68 +44,68 @@
   const style = document.createElement('style');
   style.textContent = `
     #chint{--a:#3ddc97;--a2:#17694a;--rgb:61,220,151;
-      position:fixed;right:16px;bottom:16px;width:410px;z-index:2147483647;color:#c9ccd6;background:#0e0f13;
-      border:1px solid #24262f;border-radius:7px;overflow:hidden;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;
-      box-shadow:0 12px 34px rgba(0,0,0,.55);user-select:none}
+      position:fixed;right:16px;bottom:16px;width:400px;z-index:2147483647;color:#d5d7de;background:#15161b;
+      border:1px solid #23252d;border-radius:12px;overflow:hidden;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+      box-shadow:0 10px 28px rgba(0,0,0,.45);user-select:none}
     #chint[data-theme=water]{--a:#4db8ff;--a2:#17568a;--rgb:77,184,255}
     #chint[data-theme=flame]{--a:#ff7a3d;--a2:#a33a12;--rgb:255,122,61}
     #chint[data-theme=thunder]{--a:#ffd23f;--a2:#8a6a00;--rgb:255,210,63}
     #chint[data-theme=mist]{--a:#4fe0d0;--a2:#12706a;--rgb:79,224,208}
     #chint[data-theme=purple]{--a:#a78bfa;--a2:#4c3a99;--rgb:167,139,250}
-    #chint::before{content:"";display:block;height:2px;background:linear-gradient(90deg,var(--a),var(--a2))}
-    #chint .hd{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:#13141a;
-      border-bottom:1px solid #24262f;cursor:move}
-    #chint .hd b{color:#fff;font-size:13px;letter-spacing:.3px}
+    #chint .hd{display:flex;justify-content:space-between;align-items:center;padding:11px 14px 9px;cursor:move}
+    #chint .hd b{color:#fff;font-size:14px;font-weight:600}
     #chint .hd b u{text-decoration:none;color:var(--a)}
-    #chint .hd em{font-style:normal;color:#6b6f7c;font-size:10px;margin-left:8px}
-    #chint .wrap{display:flex;min-height:318px}
-    #chint .side{width:96px;flex:none;background:#111217;border-right:1px solid #24262f;padding:6px 0;display:flex;flex-direction:column}
-    #chint .side button{display:block;width:100%;text-align:left;padding:8px 12px;background:none;border:0;border-left:2px solid transparent;
-      border-radius:0;color:#7d8190;font:inherit;cursor:pointer}
-    #chint .side button:hover{color:#c9ccd6;background:#ffffff08}
-    #chint .side button.act{color:var(--a);border-left-color:var(--a);background:rgba(var(--rgb),.1)}
-    #chint .pg{flex:1;min-width:0;padding:10px 12px;display:none}
+    #chint .hd em{font-style:normal;color:#666a76;font-size:11px;margin-left:8px}
+    #chint .wrap{display:flex;min-height:300px;border-top:1px solid #1f2128}
+    #chint .side{width:92px;flex:none;padding:10px 8px;display:flex;flex-direction:column;gap:2px;border-right:1px solid #1f2128}
+    #chint .side button{display:block;width:100%;text-align:left;padding:7px 10px;background:none;border:0;border-radius:7px;
+      color:#8a8e9b;font:inherit;cursor:pointer}
+    #chint .side button:hover{color:#d5d7de}
+    #chint .side button.act{color:var(--a);background:rgba(var(--rgb),.12);font-weight:600}
+    #chint .pg{flex:1;min-width:0;padding:14px 16px;display:none}
     #chint .pg.show{display:block}
-    #chint .sec{color:#6b6f7c;font-size:10px;letter-spacing:1.5px;text-transform:uppercase;margin:2px 0 7px;
-      padding-bottom:4px;border-bottom:1px solid #1d1f27}
-    #chint .sec:not(:first-child){margin-top:12px}
-    #chint .row{display:flex;gap:6px;margin:7px 0;align-items:center;min-height:22px}
-    #chint .lbl{flex:1;color:#c9ccd6}
-    #chint .btn{flex:1;background:#191b22;color:#c9ccd6;border:1px solid #2a2d38;border-radius:4px;padding:5px 8px;cursor:pointer;font:inherit}
-    #chint .btn:hover{border-color:rgba(var(--rgb),.6)}
-    #chint .btn.on{background:rgba(var(--rgb),.16);border-color:var(--a);color:var(--a)}
-    #chint button.x{padding:0 6px;background:none;border:0;color:#7d8190;cursor:pointer;font:inherit;font-size:14px}
+    #chint .sec{color:#666a76;font-size:11px;font-weight:600;margin:0 0 8px}
+    #chint .sec:not(:first-child){margin-top:16px}
+    #chint .row{display:flex;gap:8px;margin:8px 0;align-items:center;min-height:26px}
+    #chint .lbl{flex:1;color:#d5d7de}
+    #chint .btn{flex:1;background:#22242c;color:#d5d7de;border:0;border-radius:7px;padding:6px 10px;cursor:pointer;font:inherit}
+    #chint .btn:hover{background:#2a2d37}
+    #chint .btn.on{background:rgba(var(--rgb),.18);color:var(--a);font-weight:600}
+    #chint button.x{padding:0 6px;background:none;border:0;color:#666a76;cursor:pointer;font:inherit;font-size:16px;line-height:1}
     #chint button.x:hover{color:#fff}
-    #chint .tg{flex:none;width:32px;height:16px;border-radius:9px;background:#262933;border:0;position:relative;cursor:pointer;padding:0;transition:background .12s}
-    #chint .tg::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#7d8190;transition:left .12s,background .12s}
-    #chint .tg.on{background:rgba(var(--rgb),.35)}
-    #chint .tg.on::after{left:18px;background:var(--a)}
-    #chint select{flex:none;width:150px;background:#191b22;color:#c9ccd6;border:1px solid #2a2d38;border-radius:4px;padding:4px;font:inherit}
-    #chint input[type=range]{flex:none;width:110px;accent-color:var(--a)}
-    #chint .val{width:38px;text-align:right;color:var(--a);font-variant-numeric:tabular-nums}
-    #chint .txt{flex:none;width:150px;box-sizing:border-box;background:#191b22;color:#c9ccd6;border:1px solid #2a2d38;border-radius:4px;padding:4px 6px;font:inherit;user-select:text}
-    #chint .txt:focus{outline:0;border-color:var(--a)}
-    #chint .fprev{width:24px;height:24px;border-radius:4px;object-fit:cover;background:#191b22;border:1px solid #2a2d38;flex:none}
+    #chint .tg{flex:none;width:34px;height:20px;border-radius:10px;background:#2a2d37;border:0;position:relative;cursor:pointer;padding:0;transition:background .12s}
+    #chint .tg::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#8a8e9b;transition:left .12s,background .12s}
+    #chint .tg.on{background:var(--a)}
+    #chint .tg.on::after{left:17px;background:#fff}
+    #chint select,#chint .txt{flex:none;width:150px;box-sizing:border-box;background:#22242c;color:#d5d7de;border:1px solid transparent;border-radius:7px;padding:5px 8px;font:inherit}
+    #chint .txt{user-select:text}
+    #chint select:focus,#chint .txt:focus{outline:0;border-color:var(--a)}
+    #chint input[type=range]{flex:none;width:112px;accent-color:var(--a)}
+    #chint .val{width:40px;text-align:right;color:#d5d7de;font-variant-numeric:tabular-nums}
+    #chint .fprev{width:26px;height:26px;border-radius:50%;object-fit:cover;background:#22242c;flex:none}
+    #chint .fprev:not([src]){visibility:hidden}
     #chint .row .btn{flex:none}
     #chint .row .btn[data-c],#chint #ch-now,#chint #ch-clear{flex:1}
-    #chint .bar{height:8px;border-radius:4px;background:#2b2e39;overflow:hidden;border:1px solid #24262f}
-    #chint .bar i{display:block;height:100%;width:50%;background:#e9e9ee;transition:width .3s}
-    #chint .win{text-align:center;color:var(--a);font-weight:700;font-size:13px;margin:6px 0 2px}
-    #chint .box{background:#13141a;border:1px solid #24262f;border-radius:5px;padding:9px 8px;margin-bottom:6px}
-    #chint .big{font-size:24px;font-weight:700;text-align:center;color:var(--a);letter-spacing:.5px}
-    #chint .sub{text-align:center;color:#7d8190;font-size:11px;min-height:15px}
+    #chint .box{background:#1b1d23;border-radius:10px;padding:14px 14px 12px;margin-bottom:8px}
+    #chint .big{font-size:26px;font-weight:700;text-align:center;color:var(--a);line-height:1.2}
+    #chint .sub{text-align:center;color:#8a8e9b;font-size:12px}
+    #chint .sub:empty{display:none}
+    #chint .note{color:#666a76;font-size:12px;margin-top:10px}
+    #chint .bar{height:6px;border-radius:3px;background:#3a3d48;overflow:hidden;margin:12px 0 8px}
+    #chint .bar i{display:block;height:100%;width:50%;background:#f0f0f3;transition:width .3s}
+    #chint .win{text-align:center;color:#fff;font-weight:600;font-size:13px}
     #chint .list{font-variant-numeric:tabular-nums}
-    #chint .list div{display:flex;gap:8px;padding:4px 7px;border-left:2px solid transparent;cursor:pointer}
+    #chint .list div{display:flex;gap:8px;padding:5px 9px;border-radius:7px;cursor:pointer}
     #chint .list div:hover{background:#ffffff0a}
-    #chint .list div.pick{background:rgba(var(--rgb),.14);color:var(--a);border-left-color:var(--a)}
-    #chint .list .n{width:24px;color:#6b6f7c}
+    #chint .list div.pick{background:rgba(var(--rgb),.14);color:var(--a);font-weight:600}
+    #chint .list .n{width:22px;color:#666a76;font-weight:400}
     #chint .list .m{flex:1}
     #chint-arrow{position:fixed;pointer-events:none;z-index:2147483646}`;
 
   const panel = document.createElement('div');
   panel.id = 'chint';
   panel.innerHTML = `
-    <div class="hd"><span><b>chess<u>hints</u></b><em>v3.9 \u00b7 RShift = hide</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
+    <div class="hd"><span><b>Chess <u>Hints</u></b><em>Right Shift hides</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
     <div class="wrap" id="ch-body">
       <div class="side">
         <button data-tab="main" class="act">Main</button>
@@ -115,27 +115,23 @@
         <button data-tab="config">Config</button>
       </div>
       <div class="pg show" data-pg="main">
-        <div class="sec">Suggestion</div>
         <div class="box" id="ch-hero">
           <div class="big" id="ch-best">\u2013</div>
           <div class="sub" id="ch-eval"></div>
+          <div class="bar"><i id="ch-barw"></i></div>
+          <div class="win" id="ch-win">\u2013</div>
+          <div class="sub" id="ch-mat"></div>
         </div>
         <div class="sub" id="ch-status">Starting engine\u2026</div>
         <div class="sub" id="ch-dbg" style="font-size:10px;word-break:break-all"></div>
-        <div class="sec">Who is winning</div>
-        <div class="bar"><i id="ch-barw"></i></div>
-        <div class="win" id="ch-win">\u2013</div>
-        <div class="sub" id="ch-mat"></div>
-        <div class="sec">Controls</div>
-        <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
+        <div class="row" style="margin-top:14px"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
         <div class="row"><span class="lbl">Play as</span><button class="btn" data-c="w">White</button><button class="btn" data-c="b">Black</button></div>
         <div class="row"><button class="btn" id="ch-now">Suggest now</button><button class="btn" id="ch-clear">Clear arrow</button></div>
       </div>
       <div class="pg" data-pg="moves">
-        <div class="sec">Top moves (click to show)</div>
+        <div class="sec">Top moves \u00b7 click one to show it</div>
         <div class="list" id="ch-list"></div>
-        <div class="sec">Pick</div>
-        <div class="row"><span class="lbl">Show move</span><select id="ch-pick">
+        <div class="row"><span class="lbl">Arrow shows</span><select id="ch-pick">
           <option value="1">Best move</option>
           <option value="2">2nd best</option>
           <option value="3">3rd best</option>
@@ -145,8 +141,7 @@
         </select></div>
       </div>
       <div class="pg" data-pg="visual">
-        <div class="sec">Visuals</div>
-        <div class="row"><span class="lbl">Accent</span><select id="ch-theme">
+        <div class="row"><span class="lbl">Colour</span><select id="ch-theme">
           <option value="forest">Green</option>
           <option value="water">Blue</option>
           <option value="flame">Orange</option>
@@ -157,25 +152,22 @@
         <div class="row"><span class="lbl">Board arrow</span><button class="tg on" id="ch-arr"></button></div>
       </div>
       <div class="pg" data-pg="profile">
-        <div class="sec">Fake profile (only you see it)</div>
-        <div class="row"><span class="lbl">Enabled</span><button class="tg" id="ch-fk"></button></div>
+        <div class="row"><span class="lbl">Fake profile</span><button class="tg" id="ch-fk"></button></div>
         <div class="sec">You</div>
-        <div class="row"><span class="lbl">Name</span><input class="txt" data-f="name" type="text" maxlength="25" placeholder="leave empty = real"></div>
-        <div class="row"><span class="lbl">Elo</span><input class="txt" data-f="elo" type="number" min="0" max="9999" placeholder="e.g. 2800"></div>
+        <div class="row"><span class="lbl">Name</span><input class="txt" data-f="name" type="text" maxlength="25" placeholder="real name"></div>
+        <div class="row"><span class="lbl">Elo</span><input class="txt" data-f="elo" type="number" min="0" max="9999" placeholder="real elo"></div>
         <div class="row"><span class="lbl">Picture</span><img class="fprev" data-p="pic" alt=""><button class="btn" data-up="pic">Upload</button><button class="btn" data-del="pic">Remove</button></div>
         <div class="sec">Opponent</div>
-        <div class="row"><span class="lbl">Name</span><input class="txt" data-f="oname" type="text" maxlength="25" placeholder="leave empty = real"></div>
-        <div class="row"><span class="lbl">Elo</span><input class="txt" data-f="oelo" type="number" min="0" max="9999" placeholder="e.g. 3200"></div>
+        <div class="row"><span class="lbl">Name</span><input class="txt" data-f="oname" type="text" maxlength="25" placeholder="real name"></div>
+        <div class="row"><span class="lbl">Elo</span><input class="txt" data-f="oelo" type="number" min="0" max="9999" placeholder="real elo"></div>
         <div class="row"><span class="lbl">Picture</span><img class="fprev" data-p="opic" alt=""><button class="btn" data-up="opic">Upload</button><button class="btn" data-del="opic">Remove</button></div>
         <input id="ch-ffile" type="file" accept="image/*" style="display:none">
-        <div class="sub" style="text-align:left">Changes what this browser shows. Your real account and what other players see stay the same.</div>
+        <div class="note">Only you see this. Your real account stays the same.</div>
       </div>
       <div class="pg" data-pg="config">
-        <div class="sec">Engine</div>
         <div class="row"><span class="lbl">Skill</span><input id="ch-elo" type="range" min="1400" max="4000" step="10" value="2000"><span class="val" id="ch-elov">2000</span></div>
-        <div class="row"><span class="lbl">Small mistakes</span><input id="ch-miss" type="range" min="0" max="50" step="5" value="0"><span class="val" id="ch-missv">0%</span></div>
-        <div class="sub" style="text-align:left;margin-bottom:8px">How often the suggestion is a slightly worse move (at most 0.7 pawns worse). Never a blunder, never on obvious moves or mates.</div>
-        <div class="sub" style="text-align:left">Higher skill thinks longer (0.8 to 3 s). Obvious moves answer early.</div>
+        <div class="row"><span class="lbl">Mistakes</span><input id="ch-miss" type="range" min="0" max="50" step="5" value="0"><span class="val" id="ch-missv">0%</span></div>
+        <div class="note">Mistakes: how often the arrow shows a slightly worse move. Never a blunder.</div>
       </div>
     </div>`;
   document.documentElement.append(style, panel);
