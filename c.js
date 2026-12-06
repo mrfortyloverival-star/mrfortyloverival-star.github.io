@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      4.9
+// @version      5.0
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -51,7 +51,7 @@
   const style = document.createElement('style');
   style.textContent = `
     #chint{--a:#3ddc97;--a2:#17694a;--rgb:61,220,151;
-      position:fixed;right:16px;bottom:16px;width:430px;max-width:calc(100vw - 32px);z-index:2147483647;color:#e3e5eb;background:#15161b;
+      position:fixed;right:16px;bottom:16px;width:490px;max-width:calc(100vw - 32px);z-index:2147483647;color:#e3e5eb;background:#15161b;
       border:1px solid #23252d;border-radius:12px;overflow:hidden;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
       box-shadow:0 10px 28px rgba(0,0,0,.45);user-select:none}
     #chint[data-theme=water]{--a:#4db8ff;--a2:#17568a;--rgb:77,184,255}
@@ -89,18 +89,18 @@
     #chint .tg::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#8a8e9b;transition:left .12s,background .12s}
     #chint .tg.on{background:var(--a)}
     #chint .tg.on::after{left:17px;background:#fff}
-    #chint select,#chint .txt{flex:none;width:110px;box-sizing:border-box;background:#22242c;color:#d5d7de;border:1px solid transparent;border-radius:7px;padding:5px 8px;font:inherit}
+    #chint select,#chint .txt{flex:none;width:126px;box-sizing:border-box;background:#22242c;color:#d5d7de;border:1px solid transparent;border-radius:7px;padding:5px 8px;font:inherit}
     #chint .txt{user-select:text}
     #chint select:focus,#chint .txt:focus{outline:0;border-color:var(--a)}
     #chint input[type=color]{flex:none;width:34px;height:26px;padding:0;border:0;border-radius:7px;background:none;cursor:pointer}
-    #chint input[type=range]{flex:none;width:96px;accent-color:var(--a)}
+    #chint input[type=range]{flex:none;width:112px;accent-color:var(--a)}
     #chint .val{width:40px;text-align:right;color:#d5d7de;font-variant-numeric:tabular-nums}
     #chint .fprev{width:26px;height:26px;border-radius:50%;object-fit:cover;background:#22242c;flex:none}
     #chint .fprev:not([src]){visibility:hidden}
     #chint .row .btn{flex:none}
     #chint .row .btn[data-c],#chint #ch-now,#chint #ch-clear{flex:1}
     #chint .box{background:#1b1d23;border-radius:10px;padding:12px 14px;margin-bottom:6px;cursor:pointer}
-    #chint .big{font-size:24px;font-weight:700;text-align:center;color:var(--a);line-height:1.2}
+    #chint .big{font-size:27px;font-weight:700;text-align:center;color:var(--a);line-height:1.2}
     #chint .sub{text-align:center;color:#a0a4b0;font-size:13px}
     #chint .sub:empty{display:none}
     #chint .note{color:#8a8e9b;font-size:12px;margin-top:8px}
@@ -108,7 +108,7 @@
     #chint .bar i{display:block;height:100%;width:50%;background:#f0f0f3;transition:width .3s}
     #chint .win{text-align:center;color:#fff;font-weight:600;font-size:14px}
     #chint .list{font-variant-numeric:tabular-nums}
-    #chint .list div{display:flex;gap:8px;padding:3px 9px;border-radius:7px;cursor:pointer}
+    #chint .list div{display:flex;gap:8px;padding:4px 9px;border-radius:7px;cursor:pointer}
     #chint .list div:hover{background:#ffffff0a}
     #chint .list div.pick{background:rgba(var(--rgb),.14);color:var(--a);font-weight:600}
     #chint .list .n{width:22px;color:#666a76;font-weight:400}
