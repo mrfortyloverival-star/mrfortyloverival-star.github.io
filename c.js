@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      5.1
+// @version      5.2
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -31,6 +31,7 @@
   const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
   const LINES = 8;                         // how many top moves the engine finds
   const ELO_MIN = 1400, ELO_MAX = 4000;
+  const BOLD_MAX = 60;                     // a bold move may be at most 0.6 pawns worse than the best move
   const SLIP_MAX = 70;                     // a small mistake loses at most 0.7 pawns compared with the best move
   const OBV_DEPTH = 8, OBV_GAP = 150;      // obvious move = top move leads by 1.5 pawns at depth 8
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -41,7 +42,7 @@
     busy: false, boardEl: null, orient: 'w', timer: null, appliedElo: null,
     analyzedKey: '', sug: null, lastR: null, dead: false,
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
-    arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '' },   // color '' = same as panel colour
+    arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
   };
@@ -154,6 +155,12 @@
           <option value="stamp">Image on target</option>
         </select></div>
         <div class="row" id="ch-aimgrow"><span class="lbl">Image</span><img class="fprev" id="ch-aimgp" alt=""><button class="btn" id="ch-aimgu">Upload</button></div>
+        <div class="row"><span class="lbl">Arrows</span><select id="ch-acount">
+          <option value="1">1 (best only)</option>
+          <option value="2">Top 2</option>
+          <option value="3">Top 3</option>
+          <option value="5">Top 5</option>
+        </select></div>
         <div class="row"><span class="lbl">Colour</span><input id="ch-acol" type="color" value="#3ddc97"></div>
         <div class="row"><span class="lbl">Size</span><input id="ch-aw" type="range" min="40" max="220" step="10" value="100"></div>
         <div class="row"><span class="lbl">Theme</span><select id="ch-theme">
@@ -175,6 +182,7 @@
           <option value="3">3rd best</option>
           <option value="4">4th best</option>
           <option value="5">5th best</option>
+          <option value="bold">Bold move</option>
           <option value="random">Random top 3</option>
         </select></div>
         <div class="row"><span class="lbl">Skill <span id="ch-elov">2000</span></span><input id="ch-elo" type="range" min="1400" max="4000" step="10" value="2000"></div>
@@ -395,6 +403,7 @@
             const p = pvs[k];
             if (p && p.move && !cands.some(c => c.move === p.move)) cands.push({ move: p.move, cp: p.cp, mate: p.mate });
           }
+          cands.sort((x, y) => val(y) - val(x));          // best score first
           resolve({ best: line.split(' ')[1], depth: (pvs[1] || {}).depth || 0, cands, obvious });
         }
       };
@@ -403,17 +412,50 @@
     });
   }
 
+  // How attacking a move is: captures, charging forward and closing in on the enemy king score high.
+  const PVAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  function boldness(b, move) {
+    const from = move.slice(0, 2), to = move.slice(2, 4), p = b[from];
+    if (!p) return 0;
+    const white = p === p.toUpperCase(), t = p.toLowerCase();
+    let sc = 0;
+    if (b[to]) sc += 3 + PVAL[b[to].toLowerCase()];                       // capture
+    const adv = (+to[1] - +from[1]) * (white ? 1 : -1);
+    sc += adv * 0.5;                                                       // moving up the board
+    const ek = Object.keys(b).find(q => b[q] === (white ? 'k' : 'K'));
+    if (ek && t !== 'k') {
+      const d = q => Math.max(Math.abs(q.charCodeAt(0) - ek.charCodeAt(0)), Math.abs(+q[1] - +ek[1]));
+      sc += (d(from) - d(to)) * 0.6 + (d(to) <= 2 ? 1.5 : 0);              // closing in on the king
+    }
+    if (t === 'k') sc -= 2;                                                // king moves and castling are quiet
+    if (move.length > 4) sc += 3;                                          // promotion
+    return sc;
+  }
+
   // Which move to show, based on the Move setting.
   function pickIndex(r) {
     const n = r.cands.length;
     if (!n) return -1;
-    r.slip = -1;
+    r.slip = -1; r.bold = -1;
     // small mistake: sometimes show a slightly worse move instead of the best one.
     // Never when the move is obvious, when there is a forced mate, or when the worse move would lose more than SLIP_MAX.
     if (S.pick === '1' && S.miss > 0 && !r.obvious && r.cands[0].cp != null && Math.random() * 100 < S.miss) {
       const top = r.cands[0].cp, ok = [];
       r.cands.forEach((c, i) => { if (i && c.cp != null && top - c.cp > 0 && top - c.cp <= SLIP_MAX) ok.push(i); });
       if (ok.length) return (r.slip = ok[Math.floor(Math.random() * ok.length)]);
+    }
+    // bold: among the moves that are nearly as good as the best one, take the most attacking
+    if (S.pick === 'bold') {
+      const top = r.cands[0];
+      if (top.cp == null || !r.board) return 0;                 // forced mate (or no board): just play the best
+      let best = 0, bestScore = -1e9;
+      r.cands.forEach((c, i) => {
+        if (c.cp == null || top.cp - c.cp > BOLD_MAX) return;
+        const sc = boldness(r.board, c.move) - (top.cp - c.cp) / 100;
+        if (sc > bestScore) { bestScore = sc; best = i; }
+      });
+      if (boldness(r.board, r.cands[best].move) >= 2) r.bold = best;
+      return best;
     }
     if (S.pick === 'random') return Math.floor(Math.random() * Math.min(3, n));
     return Math.min(+S.pick, n) - 1;          // if there are fewer moves than asked, use the last one
@@ -431,9 +473,9 @@
     big.textContent = c ? moveText(c.move) : '\u2013';
     big.classList.remove('cut'); void big.offsetWidth; if (c) big.classList.add('cut');
     $('ch-hero').classList.toggle('cut', !!c);
-    $('ch-eval').textContent = c ? `${r.obvious && idx === 0 ? 'Obvious move \u00b7 ' : ''}${idx === r.slip ? 'Small mistake \u00b7 ' : ''}${rankText(idx)} move \u00b7 ${scoreText(c)}` : '';
+    $('ch-eval').textContent = c ? `${r.obvious && idx === 0 ? 'Obvious move \u00b7 ' : ''}${idx === r.slip ? 'Small mistake \u00b7 ' : ''}${idx === r.bold ? 'Bold \u00b7 ' : ''}${rankText(idx)} move \u00b7 ${scoreText(c)}` : '';
     $('ch-list').innerHTML = r.cands.slice(0, Math.max(5, idx + 1)).map((m, i) =>
-      `<div data-i="${i}" class="${i === idx ? 'pick' : ''}"><span class="n">${i + 1}.</span><span class="m">${moveText(m.move)}</span><span>${scoreText(m)}</span></div>`
+      `<div data-i="${i}" class="${i === idx ? 'pick' : ''}"><span class="n"${(S.arr.count || 1) > 1 && i < S.arr.count ? ` style="color:rgb(${rankRgb(i)});font-weight:700"` : ''}>${i + 1}.</span><span class="m">${moveText(m.move)}</span><span>${scoreText(m)}</span></div>`
     ).join('');
   }
 
@@ -459,6 +501,16 @@
     return { x: (f + 0.5) * size, y: (rk + 0.5) * size };
   }
 
+  const RANK_COL = ['', '77,184,255', '255,176,32', '255,93,143', '176,140,255'];   // colours of the 2nd..5th arrows
+  function accentRgb() {
+    let col = getComputedStyle(panel).getPropertyValue('--rgb').trim() || '53,201,160';
+    const c = S.arr.color;
+    if (/^#[0-9a-f]{6}$/i.test(c)) col = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)).join(',');
+    return col;
+  }
+  const rankRgb = i => i > 0 && RANK_COL[i] ? RANK_COL[i] : accentRgb();
+
+  // Draws the chosen move, plus the other top moves when "Arrows" is more than 1 (each with its number).
   function drawArrow(move) {
     if (!move || !S.boardEl || !S.arrowOn) { arrow.style.display = 'none'; return; }
     const r = S.boardEl.getBoundingClientRect(), size = r.width / 8;
@@ -468,45 +520,63 @@
     arrow.style.width = r.width + 'px';
     arrow.style.height = r.height + 'px';
     arrow.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
+    const cands = S.lastR ? S.lastR.cands : [];
+    const n = Math.min(S.arr.count || 1, cands.length);
+    const mainIdx = cands.findIndex(c => c.move === move);
+    let svg = '';
+    if (n > 1) {
+      for (let i = n - 1; i >= 0; i--) if (cands[i].move !== move) svg += arrowSvg(cands[i].move, size, rankRgb(i), 0.6, 0.8, i + 1);
+      svg += arrowSvg(move, size, mainIdx < n ? rankRgb(mainIdx) : '255,255,255', 1, 1, mainIdx + 1);   // white = a move outside the shown ones
+    } else svg = arrowSvg(move, size, accentRgb(), 1, 1, 0);
+    arrow.innerHTML = svg;
+  }
+
+  // one arrow as SVG. dim = how see-through (1 = normal), thin = thickness factor, label = number badge (0 = none)
+  function arrowSvg(move, size, col, dim, thin, label) {
     const a = local(move.slice(0, 2), size), b = local(move.slice(2, 4), size);
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    // colour: the custom one if set, else the panel colour
     const A = S.arr;
-    let col = getComputedStyle(panel).getPropertyValue('--rgb').trim() || '53,201,160';
-    if (/^#[0-9a-f]{6}$/i.test(A.color)) col = [1, 3, 5].map(i => parseInt(A.color.slice(i, i + 2), 16)).join(',');
-    const op = A.alpha / 100, k = A.width / 100;
+    const op = A.alpha / 100 * dim, k = A.width / 100 * thin;
+    const kind = ((A.shape === 'img' || A.shape === 'stamp') && !A.img) ? 'blade' : A.shape;   // image shape without a picture: use the blade
     const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len, nx = -uy, ny = ux;
     const fill = `rgba(${col},${op})`;
     let shape = '';
-    if (A.shape === 'blade') {
+    if (kind === 'blade') {
       const w = size * 0.13 * k, tx = b.x - ux * size * 0.12, ty = b.y - uy * size * 0.12;
       shape = `<polygon points="${a.x + nx * w},${a.y + ny * w} ${tx},${ty} ${a.x - nx * w},${a.y - ny * w}" fill="${fill}"/>
         <circle cx="${a.x}" cy="${a.y}" r="${w}" fill="${fill}"/>`;
-    } else if (A.shape === 'arrow') {
+    } else if (kind === 'arrow') {
       // shaft from the start square, then a triangle head that ends in the middle of the target square
       const w = size * 0.075 * k, hw = w * 2.6, hl = Math.min(len * 0.6, hw * 1.7);
       const sx = a.x + ux * size * 0.3, sy = a.y + uy * size * 0.3, mx = b.x - ux * hl, my = b.y - uy * hl;
       shape = `<polygon fill="${fill}" points="${sx + nx * w},${sy + ny * w} ${mx + nx * w},${my + ny * w} ${mx + nx * hw},${my + ny * hw} ${b.x},${b.y} ${mx - nx * hw},${my - ny * hw} ${mx - nx * w},${my - ny * w} ${sx - nx * w},${sy - ny * w}"/>`;
-    } else if (A.shape === 'line') {
+    } else if (kind === 'line') {
       shape = `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${fill}" stroke-width="${size * 0.1 * k}" stroke-linecap="round"/>
         <circle cx="${b.x}" cy="${b.y}" r="${size * 0.13 * k}" fill="${fill}"/>`;
-    } else if (A.shape === 'dot') {
+    } else if (kind === 'dot') {
       shape = `<circle cx="${b.x}" cy="${b.y}" r="${size * 0.18 * k}" fill="${fill}"/>
         <circle cx="${a.x}" cy="${a.y}" r="${size * 0.4}" fill="none" stroke="${fill}" stroke-width="${size * 0.06 * k}"/>`;
     }
-    else if (A.shape === 'img' && A.img) {
+    else if (kind === 'img' && A.img) {
       // your picture stretched from the start square to the target; the top of the picture points at the target
       const w = size * 0.7 * k, h = len + size * 0.35, deg = Math.atan2(ux, -uy) * 180 / Math.PI;
       shape = `<image href="${A.img}" x="${-w / 2}" y="${-len - size * 0.1}" width="${w}" height="${h}" preserveAspectRatio="none"
         opacity="${op}" transform="translate(${a.x},${a.y}) rotate(${deg})"/>`;
-    } else if (A.shape === 'stamp' && A.img) {
+    } else if (kind === 'stamp' && A.img) {
       const w = size * 0.9 * k;
       shape = `<image href="${A.img}" x="${b.x - w / 2}" y="${b.y - w / 2}" width="${w}" height="${w}" opacity="${op}"/>`;
     }
-    const sq = (A.squares || A.shape === 'none') ? `
+    const sq = (A.squares || kind === 'none') ? `
       <rect x="${a.x - size / 2}" y="${a.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},${op * 0.25})"/>
       <rect x="${b.x - size / 2}" y="${b.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},${op * 0.4})"/>` : '';
-    arrow.innerHTML = sq + shape;
+    let badge = '';
+    if (label) {
+      const bx = b.x - ux * size * 0.42, by = b.y - uy * size * 0.42, br = size * 0.17;
+      badge = `<circle cx="${bx}" cy="${by}" r="${br}" fill="rgb(${col})" stroke="#15161b" stroke-width="${size * 0.03}"/>
+        <text x="${bx}" y="${by}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-weight="700"
+          font-size="${br * 1.25}" fill="#15161b">${label}</text>`;
+    }
+    return sq + shape + badge;
   }
 
   // ---- suggest ----
@@ -545,6 +615,7 @@
       const now = readBoard();
       if (!now || keyOf(now) !== key) { setStatus('Position changed \u2013 rethinking'); S.analyzedKey = ''; return; }
       if (!r.cands.length) { clearSuggestion(); S.lastR = null; render({ cands: [], depth: 0 }, -1); setStatus('No legal moves'); return; }
+      r.board = b;
       const idx = pickIndex(r);
       S.lastR = r;
       showWinning(r.cands[0]);
@@ -755,6 +826,8 @@
   $('ch-acol').oninput = e => { S.arr.color = e.target.value; arrChanged(); };
   $('ch-acolr').onclick = () => { S.arr.color = ''; arrChanged(); };
   $('ch-aw').oninput = e => { S.arr.width = +e.target.value; arrChanged(); };
+  $('ch-acount').value = String(S.arr.count || 1);
+  $('ch-acount').onchange = e => { S.arr.count = +e.target.value; arrChanged(); if (S.lastR && S.sug) render(S.lastR, S.lastR.cands.findIndex(c => c.move === S.sug.move)); };
   $('ch-aa').oninput = e => { S.arr.alpha = +e.target.value; arrChanged(); };
   $('ch-asq').onclick = e => { S.arr.squares = !S.arr.squares; e.target.classList.toggle('on', S.arr.squares); arrChanged(); };
   arrChanged();
