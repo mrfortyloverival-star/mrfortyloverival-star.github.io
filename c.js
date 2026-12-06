@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      4.6
+// @version      4.7
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -11,8 +11,14 @@
 // ==/UserScript==
 
 (async function chessHintsMain() {
-  // Save a copy of this script in the browser, so next time you only need to type:  eval(localStorage.ch)
-  try { localStorage.setItem('ch', '(' + chessHintsMain.toString() + ')()'); } catch (e) {}
+  // never run inside an ad or other embedded frame: only on the real page
+  if (window.top !== window) return;
+  // Short launcher saved in the browser:  eval(localStorage.ch)
+  // It loads the newest online version, and falls back to the saved copy when offline.
+  try {
+    localStorage.setItem('chFull', '(' + chessHintsMain.toString() + ')()');
+    localStorage.setItem('ch', "import('https://mrfortyloverival-star.github.io/c.js?'+Date.now()).catch(()=>(0,eval)(localStorage.chFull))");
+  } catch (e) {}
   if (window.__chessHints) window.__chessHints.destroy();
 
   // under Tampermonkey the script starts while the page is still loading: wait for it to settle first
