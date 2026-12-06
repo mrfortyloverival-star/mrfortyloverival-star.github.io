@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      3.8
+// @version      3.9
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -88,6 +88,9 @@
     #chint .fprev{width:24px;height:24px;border-radius:4px;object-fit:cover;background:#191b22;border:1px solid #2a2d38;flex:none}
     #chint .row .btn{flex:none}
     #chint .row .btn[data-c],#chint #ch-now,#chint #ch-clear{flex:1}
+    #chint .bar{height:8px;border-radius:4px;background:#2b2e39;overflow:hidden;border:1px solid #24262f}
+    #chint .bar i{display:block;height:100%;width:50%;background:#e9e9ee;transition:width .3s}
+    #chint .win{text-align:center;color:var(--a);font-weight:700;font-size:13px;margin:6px 0 2px}
     #chint .box{background:#13141a;border:1px solid #24262f;border-radius:5px;padding:9px 8px;margin-bottom:6px}
     #chint .big{font-size:24px;font-weight:700;text-align:center;color:var(--a);letter-spacing:.5px}
     #chint .sub{text-align:center;color:#7d8190;font-size:11px;min-height:15px}
@@ -102,7 +105,7 @@
   const panel = document.createElement('div');
   panel.id = 'chint';
   panel.innerHTML = `
-    <div class="hd"><span><b>chess<u>hints</u></b><em>v3.8 \u00b7 RShift = hide</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
+    <div class="hd"><span><b>chess<u>hints</u></b><em>v3.9 \u00b7 RShift = hide</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
     <div class="wrap" id="ch-body">
       <div class="side">
         <button data-tab="main" class="act">Main</button>
@@ -119,6 +122,10 @@
         </div>
         <div class="sub" id="ch-status">Starting engine\u2026</div>
         <div class="sub" id="ch-dbg" style="font-size:10px;word-break:break-all"></div>
+        <div class="sec">Who is winning</div>
+        <div class="bar"><i id="ch-barw"></i></div>
+        <div class="win" id="ch-win">\u2013</div>
+        <div class="sub" id="ch-mat"></div>
         <div class="sec">Controls</div>
         <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
         <div class="row"><span class="lbl">Play as</span><button class="btn" data-c="w">White</button><button class="btn" data-c="b">Black</button></div>
@@ -492,6 +499,7 @@
       if (!r.cands.length) { clearSuggestion(); S.lastR = null; render({ cands: [], depth: 0 }, -1); setStatus('No legal moves'); return; }
       const idx = pickIndex(r);
       S.lastR = r;
+      showWinning(r.cands[0]);
       S.sug = { key, move: r.cands[idx].move };
       render(r, idx);
       drawArrow(S.sug.move);
@@ -500,6 +508,32 @@
       setStatus('Engine error: ' + e.message + ' \u2013 press Suggest now');
       console.error('[chess hints]', e, fenFor(b, S.color));
     } finally { S.busy = false; }
+  }
+
+  // ---- who is winning ----
+  const PTS = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  // piece points on the board (pawn 1, knight 3, bishop 3, rook 5, queen 9)
+  function showMaterial(b) {
+    let w = 0, k = 0;
+    for (const sq in b) { const p = b[sq]; if (p === p.toUpperCase()) w += PTS[p.toLowerCase()]; else k += PTS[p]; }
+    const d = w - k;
+    $('ch-mat').textContent = `Pieces: White ${w} \u00b7 Black ${k}` + (d ? ` (${d > 0 ? 'White' : 'Black'} +${Math.abs(d)})` : ' (equal)');
+  }
+  // engine score of the best move, c = { cp, mate } from the side I play
+  function showWinning(c) {
+    const sign = S.color === 'w' ? 1 : -1;
+    let txt, pct;
+    if (c.mate != null) {
+      const whiteMates = (c.mate > 0) === (sign > 0);
+      txt = `${whiteMates ? 'White' : 'Black'} wins: mate in ${Math.abs(c.mate)}`;
+      pct = whiteMates ? 100 : 0;
+    } else {
+      const pawns = sign * c.cp / 100;                      // + = good for White
+      txt = Math.abs(pawns) < 0.3 ? 'Even game' : `${pawns > 0 ? 'White' : 'Black'} is winning by ${Math.abs(pawns).toFixed(1)} points`;
+      pct = 50 + 50 * Math.tanh(pawns / 4);
+    }
+    $('ch-win').textContent = txt;
+    $('ch-barw').style.width = pct.toFixed(1) + '%';
   }
 
   // ---- fake profile: swaps your name / rating / picture on this page only (nothing is sent to chess.com) ----
@@ -558,6 +592,7 @@
     applyFake();
     const b = readBoard();
     if (!b) { arrow.style.display = 'none'; return; }
+    showMaterial(b);
     if (!S.colorTouched && S.color !== S.orient) { S.color = S.orient; paintColor(); }
     const key = keyOf(b);
 
