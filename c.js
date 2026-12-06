@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      4.0
+// @version      4.2
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -35,6 +35,7 @@
     busy: false, boardEl: null, orient: 'w', timer: null, appliedElo: null,
     analyzedKey: '', sug: null, lastR: null, dead: false,
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
+    arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '' },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
   };
@@ -80,6 +81,7 @@
     #chint select,#chint .txt{flex:none;width:150px;box-sizing:border-box;background:#22242c;color:#d5d7de;border:1px solid transparent;border-radius:7px;padding:5px 8px;font:inherit}
     #chint .txt{user-select:text}
     #chint select:focus,#chint .txt:focus{outline:0;border-color:var(--a)}
+    #chint input[type=color]{flex:none;width:34px;height:26px;padding:0;border:0;border-radius:7px;background:none;cursor:pointer}
     #chint input[type=range]{flex:none;width:112px;accent-color:var(--a)}
     #chint .val{width:40px;text-align:right;color:#d5d7de;font-variant-numeric:tabular-nums}
     #chint .fprev{width:26px;height:26px;border-radius:50%;object-fit:cover;background:#22242c;flex:none}
@@ -150,6 +152,21 @@
           <option value="purple">Purple</option>
         </select></div>
         <div class="row"><span class="lbl">Board arrow</span><button class="tg on" id="ch-arr"></button></div>
+        <div class="row"><span class="lbl">Arrow shape</span><select id="ch-ashape">
+          <option value="blade">Blade</option>
+          <option value="arrow">Classic arrow</option>
+          <option value="line">Line</option>
+          <option value="dot">Dot on target</option>
+          <option value="none">Squares only</option>
+          <option value="img">Your image (as arrow)</option>
+          <option value="stamp">Your image (on target)</option>
+        </select></div>
+        <div class="row"><span class="lbl">Arrow image</span><img class="fprev" id="ch-aimgp" alt=""><button class="btn" id="ch-aimgu">Upload</button><button class="btn" id="ch-aimgd">Remove</button></div>
+        <input id="ch-aimgf" type="file" accept="image/*" style="display:none">
+        <div class="row"><span class="lbl">Arrow colour</span><input id="ch-acol" type="color" value="#3ddc97"><button class="btn" id="ch-acolr">Match panel</button></div>
+        <div class="row"><span class="lbl">Thickness</span><input id="ch-aw" type="range" min="40" max="220" step="10" value="100"><span class="val" id="ch-awv">100%</span></div>
+        <div class="row"><span class="lbl">Strength</span><input id="ch-aa" type="range" min="20" max="100" step="5" value="85"><span class="val" id="ch-aav">85%</span></div>
+        <div class="row"><span class="lbl">Highlight squares</span><button class="tg on" id="ch-asq"></button></div>
       </div>
       <div class="pg" data-pg="profile">
         <div class="row"><span class="lbl">Fake profile</span><button class="tg" id="ch-fk"></button></div>
@@ -442,15 +459,43 @@
     arrow.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
     const a = local(move.slice(0, 2), size), b = local(move.slice(2, 4), size);
     const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    // blade-shaped arrow: wide at the start square, sharp point at the target, glowing in the style colour
-    const col = getComputedStyle(panel).getPropertyValue('--rgb').trim() || '53,201,160';
-    const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len, w = size * 0.13;
-    const tx = b.x - (b.x - a.x) / len * size * 0.12, ty = b.y - (b.y - a.y) / len * size * 0.12;
-    arrow.innerHTML = `
-      <rect x="${a.x - size / 2}" y="${a.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},.18)"/>
-      <rect x="${b.x - size / 2}" y="${b.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},.3)"/>
-      <polygon points="${a.x + nx * w},${a.y + ny * w} ${tx},${ty} ${a.x - nx * w},${a.y - ny * w}" fill="rgba(${col},.85)"/>
-      <circle cx="${a.x}" cy="${a.y}" r="${w}" fill="rgba(${col},.85)"/>`;
+    // colour: the custom one if set, else the panel colour
+    const A = S.arr;
+    let col = getComputedStyle(panel).getPropertyValue('--rgb').trim() || '53,201,160';
+    if (/^#[0-9a-f]{6}$/i.test(A.color)) col = [1, 3, 5].map(i => parseInt(A.color.slice(i, i + 2), 16)).join(',');
+    const op = A.alpha / 100, k = A.width / 100;
+    const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len, nx = -uy, ny = ux;
+    const fill = `rgba(${col},${op})`;
+    let shape = '';
+    if (A.shape === 'blade') {
+      const w = size * 0.13 * k, tx = b.x - ux * size * 0.12, ty = b.y - uy * size * 0.12;
+      shape = `<polygon points="${a.x + nx * w},${a.y + ny * w} ${tx},${ty} ${a.x - nx * w},${a.y - ny * w}" fill="${fill}"/>
+        <circle cx="${a.x}" cy="${a.y}" r="${w}" fill="${fill}"/>`;
+    } else if (A.shape === 'arrow') {
+      // shaft from the start square, then a triangle head that ends in the middle of the target square
+      const w = size * 0.075 * k, hw = w * 2.6, hl = Math.min(len * 0.6, hw * 1.7);
+      const sx = a.x + ux * size * 0.3, sy = a.y + uy * size * 0.3, mx = b.x - ux * hl, my = b.y - uy * hl;
+      shape = `<polygon fill="${fill}" points="${sx + nx * w},${sy + ny * w} ${mx + nx * w},${my + ny * w} ${mx + nx * hw},${my + ny * hw} ${b.x},${b.y} ${mx - nx * hw},${my - ny * hw} ${mx - nx * w},${my - ny * w} ${sx - nx * w},${sy - ny * w}"/>`;
+    } else if (A.shape === 'line') {
+      shape = `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${fill}" stroke-width="${size * 0.1 * k}" stroke-linecap="round"/>
+        <circle cx="${b.x}" cy="${b.y}" r="${size * 0.13 * k}" fill="${fill}"/>`;
+    } else if (A.shape === 'dot') {
+      shape = `<circle cx="${b.x}" cy="${b.y}" r="${size * 0.18 * k}" fill="${fill}"/>
+        <circle cx="${a.x}" cy="${a.y}" r="${size * 0.4}" fill="none" stroke="${fill}" stroke-width="${size * 0.06 * k}"/>`;
+    }
+    else if (A.shape === 'img' && A.img) {
+      // your picture stretched from the start square to the target; the top of the picture points at the target
+      const w = size * 0.7 * k, h = len + size * 0.35, deg = Math.atan2(ux, -uy) * 180 / Math.PI;
+      shape = `<image href="${A.img}" x="${-w / 2}" y="${-len - size * 0.1}" width="${w}" height="${h}" preserveAspectRatio="none"
+        opacity="${op}" transform="translate(${a.x},${a.y}) rotate(${deg})"/>`;
+    } else if (A.shape === 'stamp' && A.img) {
+      const w = size * 0.9 * k;
+      shape = `<image href="${A.img}" x="${b.x - w / 2}" y="${b.y - w / 2}" width="${w}" height="${w}" opacity="${op}"/>`;
+    }
+    const sq = (A.squares || A.shape === 'none') ? `
+      <rect x="${a.x - size / 2}" y="${a.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},${op * 0.25})"/>
+      <rect x="${b.x - size / 2}" y="${b.y - size / 2}" width="${size}" height="${size}" fill="rgba(${col},${op * 0.4})"/>` : '';
+    arrow.innerHTML = sq + shape;
   }
 
   // ---- suggest ----
@@ -652,6 +697,47 @@
   };
   // typing in the menu must not trigger chess.com keyboard shortcuts
   panel.addEventListener('keydown', e => e.stopPropagation());
+  // arrow options (saved in this browser)
+  try { Object.assign(S.arr, JSON.parse(localStorage.getItem('chessHintsArrow') || '{}')); } catch (e) {}
+  const arrChanged = () => {
+    try { localStorage.setItem('chessHintsArrow', JSON.stringify(S.arr)); } catch (e) {}
+    $('ch-awv').textContent = S.arr.width + '%'; $('ch-aav').textContent = S.arr.alpha + '%';
+    if (S.sug) drawArrow(S.sug.move);
+  };
+  $('ch-ashape').value = S.arr.shape; $('ch-aw').value = S.arr.width; $('ch-aa').value = S.arr.alpha;
+  if (S.arr.color) $('ch-acol').value = S.arr.color;
+  $('ch-asq').classList.toggle('on', S.arr.squares);
+  $('ch-ashape').onchange = e => {
+    S.arr.shape = e.target.value; arrChanged();
+    if ((S.arr.shape === 'img' || S.arr.shape === 'stamp') && !S.arr.img) $('ch-aimgf').click();   // no picture yet: ask for one
+  };
+  const paintArrImg = () => { if (S.arr.img) $('ch-aimgp').src = S.arr.img; else $('ch-aimgp').removeAttribute('src'); };
+  paintArrImg();
+  $('ch-aimgu').onclick = () => $('ch-aimgf').click();
+  $('ch-aimgd').onclick = () => { S.arr.img = ''; paintArrImg(); arrChanged(); };
+  $('ch-aimgf').onchange = e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const im = new Image();
+    im.onload = () => {
+      // shrink so it fits in storage; PNG keeps see-through backgrounds
+      const sc = Math.min(1, 256 / Math.max(im.width, im.height));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.width * sc)); c.height = Math.max(1, Math.round(im.height * sc));
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      S.arr.img = c.toDataURL('image/png');
+      URL.revokeObjectURL(im.src);
+      if (S.arr.shape !== 'img' && S.arr.shape !== 'stamp') { S.arr.shape = 'img'; $('ch-ashape').value = 'img'; }
+      paintArrImg(); arrChanged();
+    };
+    im.src = URL.createObjectURL(f);
+    e.target.value = '';
+  };
+  $('ch-acol').oninput = e => { S.arr.color = e.target.value; arrChanged(); };
+  $('ch-acolr').onclick = () => { S.arr.color = ''; arrChanged(); };
+  $('ch-aw').oninput = e => { S.arr.width = +e.target.value; arrChanged(); };
+  $('ch-aa').oninput = e => { S.arr.alpha = +e.target.value; arrChanged(); };
+  $('ch-asq').onclick = e => { S.arr.squares = !S.arr.squares; e.target.classList.toggle('on', S.arr.squares); arrChanged(); };
+  arrChanged();
   const setTheme = t => {
     S.theme = t; panel.dataset.theme = t; $('ch-theme').value = t;
     try { localStorage.setItem('chessHintsTheme', t); } catch (e) {}
