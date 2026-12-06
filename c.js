@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      5.0
+// @version      5.1
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -106,7 +106,7 @@
     #chint .note{color:#8a8e9b;font-size:12px;margin-top:8px}
     #chint .bar{height:8px;border-radius:4px;background:#3a3d48;overflow:hidden;margin:10px 0 8px}
     #chint .bar i{display:block;height:100%;width:50%;background:#f0f0f3;transition:width .3s}
-    #chint .win{text-align:center;color:#fff;font-weight:600;font-size:14px}
+    #chint .win{text-align:center;color:#fff;font-weight:600;font-size:14px;white-space:pre-line;line-height:1.3;margin-bottom:2px}
     #chint .list{font-variant-numeric:tabular-nums}
     #chint .list div{display:flex;gap:8px;padding:4px 9px;border-radius:7px;cursor:pointer}
     #chint .list div:hover{background:#ffffff0a}
@@ -131,7 +131,7 @@
             <div class="big" id="ch-best">\u2013</div>
             <div class="sub" id="ch-eval"></div>
             <div class="bar"><i id="ch-barw"></i></div>
-            <div class="win" id="ch-win">\u2013</div>
+            <div class="win" id="ch-win">Score shows on your turn</div>
             <div class="sub" id="ch-mat"></div>
           </div>
           <div class="sub" id="ch-status">Starting engine\u2026</div>
@@ -565,7 +565,7 @@
     let w = 0, k = 0;
     for (const sq in b) { const p = b[sq]; if (p === p.toUpperCase()) w += PTS[p.toLowerCase()]; else k += PTS[p]; }
     const d = w - k;
-    $('ch-mat').textContent = `Pieces ${w} \u2013 ${k}` + (d ? ` (${d > 0 ? 'White' : 'Black'} +${Math.abs(d)})` : '');
+    $('ch-mat').textContent = `Pieces: ${w} \u2013 ${k}` + (d ? ` (${d > 0 ? 'White' : 'Black'} +${Math.abs(d)})` : ' (equal)');
   }
   // engine score of the best move, c = { cp, mate } from the side I play
   function showWinning(c) {
@@ -573,11 +573,11 @@
     let txt, pct;
     if (c.mate != null) {
       const whiteMates = (c.mate > 0) === (sign > 0);
-      txt = `${whiteMates ? 'White' : 'Black'} wins: mate in ${Math.abs(c.mate)}`;
+      txt = `${whiteMates ? 'White' : 'Black'} is winning\nmate in ${Math.abs(c.mate)}`;
       pct = whiteMates ? 100 : 0;
     } else {
       const pawns = sign * c.cp / 100;                      // + = good for White
-      txt = Math.abs(pawns) < 0.3 ? 'Even game' : `${pawns > 0 ? 'White' : 'Black'} ahead +${Math.abs(pawns).toFixed(1)}`;
+      txt = Math.abs(pawns) < 0.3 ? 'Even game' : `${pawns > 0 ? 'White' : 'Black'} is winning\nby ${Math.abs(pawns).toFixed(1)} points`;
       pct = 50 + 50 * Math.tanh(pawns / 4);
     }
     $('ch-win').textContent = txt;
