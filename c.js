@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      5.2
+// @version      5.3
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -42,6 +42,7 @@
     busy: false, boardEl: null, orient: 'w', timer: null, appliedElo: null,
     analyzedKey: '', sug: null, lastR: null, dead: false,
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
+    opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 5 },   // opponent engine-match tracker
     arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
@@ -100,6 +101,8 @@
     #chint .fprev:not([src]){visibility:hidden}
     #chint .row .btn{flex:none}
     #chint .row .btn[data-c],#chint #ch-now,#chint #ch-clear{flex:1}
+    #chint .opp{color:#a0a4b0;font-size:12px;white-space:pre-line;line-height:1.35;margin-top:4px}
+    #chint .opp b{color:#fff}
     #chint .box{background:#1b1d23;border-radius:10px;padding:12px 14px;margin-bottom:6px;cursor:pointer}
     #chint .big{font-size:27px;font-weight:700;text-align:center;color:var(--a);line-height:1.2}
     #chint .sub{text-align:center;color:#a0a4b0;font-size:13px}
@@ -141,6 +144,7 @@
         <div class="col">
           <div class="list" id="ch-list"></div>
           <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
+          <div class="opp" id="ch-opp" title="How often the opponent played the engine's top move. A high number is a hint, not proof.">Opponent check: waiting for moves</div>
         </div>
       </div>
       <div class="pg two" data-pg="config">
@@ -364,13 +368,13 @@
   // Returns { best, depth, cands } \u2014 cands = top moves in order, each with cp/mate score.
   // Rejects if the engine crashes or gives no answer in time, so the panel can never stay on "Thinking".
   // safe = plain search: one line, no skill option, fixed depth (used after a failed normal search)
-  function analyze(fen, safe) {
+  function analyze(fen, safe, msOverride) {
     return new Promise((resolve, reject) => {
       if (safe) {
         worker.postMessage('setoption name MultiPV value 1');
         S.appliedElo = S.elo;               // skip the Skill Level option
       } else applyStrength();
-      const ms = thinkMs();
+      const ms = msOverride || thinkMs();
       S.dbgN = 0; S.dbgLast = '';
       const pvs = {};
       let obvious = false;
@@ -706,6 +710,59 @@
   const saveFake = () => { try { localStorage.setItem('chessHintsFake', JSON.stringify(S.fake)); } catch (e) {} };
   const refreshFake = () => { restoreFake(); saveFake(); applyFake(); };
 
+  // ---- opponent check: how often does the opponent play the engine's top move? ----
+  // While the opponent is thinking we ask the engine for its best moves in that position;
+  // when the opponent moves we see whether the move was the engine's 1st choice (or in its top 3).
+  // It is only a hint: strong players match the engine often, and a short game proves nothing.
+  const OPP_MIN = 8;                       // moves needed before a percentage is shown
+  const oppColor = () => S.color === 'w' ? 'b' : 'w';
+  const isCol = (p, col) => !!p && (p === p.toUpperCase() ? 'w' : 'b') === col;
+
+  // which move turned board `prev` into board `now` for colour col? Returns "e7e5" or null if unclear.
+  function moveBetween(prev, now, col) {
+    const from = [], to = [];
+    for (const sq in prev) if (isCol(prev[sq], col) && now[sq] !== prev[sq]) from.push(sq);
+    for (const sq in now) if (isCol(now[sq], col) && prev[sq] !== now[sq]) to.push(sq);
+    const kingFrom = from.find(sq => prev[sq].toLowerCase() === 'k');
+    if (kingFrom) { const kingTo = to.find(sq => now[sq].toLowerCase() === 'k'); return kingTo ? kingFrom + kingTo : null; }
+    return from.length === 1 && to.length === 1 ? from[0] + to[0] : null;
+  }
+
+  function showOpp() {
+    const o = S.opp;
+    if (o.n < OPP_MIN) { $('ch-opp').textContent = `Opponent check: ${o.n}/${OPP_MIN} moves so far`; return; }
+    const p1 = Math.round(o.top1 / o.n * 100), p3 = Math.round(o.top3 / o.n * 100);
+    const word = p1 >= 75 && o.n >= 15 ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
+    $('ch-opp').innerHTML = `Opponent engine match: <b>${p1}%</b>\n${p3}% in top 3 \u00b7 ${o.n} moves \u00b7 ${word}`;
+  }
+
+  // opponent to move: get the engine's view of this position (once per position)
+  function watchOpp(b) {
+    const place = placementOf(b), o = S.opp;
+    if (o.pend && o.pend.place === place) return;
+    const pend = o.pend = { place, board: { ...b }, cands: null, obvious: false, done: false };
+    S.busy = true;
+    analyze(fenFor(b, oppColor()), S.safe, 700)
+      .then(r => { pend.cands = r.cands; pend.obvious = r.obvious; })
+      .catch(() => {})
+      .finally(() => { S.busy = false; });
+  }
+
+  // my turn again: score the move the opponent just played
+  function scoreOpp(b) {
+    const o = S.opp, pd = o.pend;
+    if (!pd || pd.done || !pd.cands || placementOf(b) === pd.place) return;
+    pd.done = true;
+    const mv = moveBetween(pd.board, b, oppColor());
+    if (!mv || pd.obvious || pd.cands.length < 2) return;        // unclear, forced or obvious moves tell us nothing
+    if (o.skipLeft > 0) { o.skipLeft--; return; }                // opening moves are theory, not evidence
+    const i = pd.cands.findIndex(c => c.move.slice(0, 4) === mv);
+    o.n++;
+    if (i === 0) o.top1++;
+    if (i >= 0 && i < 3) o.top3++;
+    showOpp();
+  }
+
   // ---- loop: keep the arrow on the board, suggest when it's my turn ----
   function tick() {
     applyFake();
@@ -720,8 +777,13 @@
     else if (S.sug) clearSuggestion();
 
     if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
-    if (!S.auto || S.busy) return;
-    if (isMyTurn(b) === false) { if (!S.sug) setStatus('Opponent to move\u2026'); return; }
+    if (S.busy) return;
+    // new game on the board: start the opponent check again
+    if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < 5)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 5 }; showOpp(); }
+    const mine = isMyTurn(b);
+    if (mine === false) { watchOpp(b); if (S.auto && !S.sug) setStatus('Opponent to move\u2026'); return; }
+    if (mine === true) scoreOpp(b);
+    if (!S.auto) return;
     suggest(false);
   }
 
