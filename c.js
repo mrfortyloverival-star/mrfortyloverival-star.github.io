@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      6.0
+// @version      6.2
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -26,71 +26,7 @@
   await new Promise(r => setTimeout(r, 2000));
   if (window.__chessHints) return;
 
-  // ---- keys ----
-  // No key = locked. A free key (from the key site, good for 24 hours) opens the free version.
-  // The premium key opens everything. Only a fingerprint of the premium key is kept here, not the key itself.
-  const KEY_URL = 'https://chess-hints-keys.web.app/';
-  const KEY_SALT = 'ch-hints-k1';
-  const PREMIUM_PRINT = 'acb4ee40d40cbbbcd00c8c4a666e5aa902019ee6994b2721bf681c041384eee2';
-  const FREE_WAIT = 8;                     // extra seconds the free version waits before it starts
-  const FREE_MAX_SKILL = 2800;
-  const sha = async t => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))]
-    .map(x => x.toString(16).padStart(2, '0')).join('');
-  // free key looks like  CH-<expiry hour, base 36>-<8 letters of fingerprint>
-  async function readKey(k) {
-    k = (k || '').trim();
-    if (!k) return { tier: 'none', why: '' };
-    if (await sha('p:' + k.toLowerCase()) === PREMIUM_PRINT) return { tier: 'premium' };
-    const m = /^CH-([0-9a-z]+)-([0-9a-f]{8})$/i.exec(k);
-    if (!m || (await sha(KEY_SALT + m[1].toLowerCase())).slice(0, 8) !== m[2].toLowerCase()) return { tier: 'none', why: 'That key is not valid.' };
-    const exp = parseInt(m[1], 36) * 3600000;
-    if (Date.now() > exp) return { tier: 'none', why: 'That key has expired. Get a new one.' };
-    if (exp - Date.now() > 25 * 3600000) return { tier: 'none', why: 'That key is not valid.' };
-    return { tier: 'free', exp };
-  }
-  let savedKey = '';
-  try { savedKey = localStorage.getItem('chKey') || ''; } catch (e) {}
-  const KEY = await readKey(savedKey);
-  const PREM = KEY.tier === 'premium';
-
-  if (KEY.tier === 'none') {
-    // locked: a small box that asks for a key, nothing else runs
-    const lock = document.createElement('div');
-    lock.id = 'chint-lock';
-    lock.style.cssText = 'position:fixed;right:16px;bottom:16px;width:340px;z-index:2147483647;background:#15161b;color:#e3e5eb;border:1px solid #2a2d38;border-radius:12px;padding:16px;font:13px/1.45 system-ui,-apple-system,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45)';
-    lock.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b style="font-size:14px;color:#fff">Chess Hints \u00b7 key needed</b><button id="chl-x" style="background:none;border:0;color:#8a8e9b;font-size:16px;cursor:pointer">\u00d7</button></div>
-      <div id="chl-msg" style="color:#a0a4b0;margin-bottom:10px">${KEY.why || 'Enter a key to open the panel.'} A free key lasts 24 hours.</div>
-      <input id="chl-in" type="text" placeholder="Paste your key" autocomplete="off" style="width:100%;box-sizing:border-box;background:#22242c;color:#e3e5eb;border:1px solid #3a3d47;border-radius:7px;padding:7px 9px;font:inherit;margin-bottom:8px">
-      <div style="display:flex;gap:8px"><button id="chl-ok" style="flex:1;background:#3ddc97;color:#0b0e14;border:0;border-radius:7px;padding:7px;font:inherit;font-weight:600;cursor:pointer">Unlock</button>
-      <a id="chl-get" href="${KEY_URL}" target="_blank" rel="noopener" style="flex:1;text-align:center;background:#22242c;color:#e3e5eb;border-radius:7px;padding:7px;text-decoration:none">Get a free key</a></div>`;
-    document.documentElement.append(lock);
-    lock.addEventListener('keydown', e => e.stopPropagation());
-    const close = () => { lock.remove(); window.__chessHints = null; };
-    window.__chessHints = { S: { tier: 'none' }, destroy: close };
-    lock.querySelector('#chl-x').onclick = close;
-    const tryKey = async () => {
-      const k = lock.querySelector('#chl-in').value.trim();
-      const r = await readKey(k);
-      if (r.tier === 'none') { lock.querySelector('#chl-msg').textContent = r.why || 'Type or paste a key first.'; return; }
-      try { localStorage.setItem('chKey', k); } catch (e) {}
-      close();
-      chessHintsMain();
-    };
-    lock.querySelector('#chl-ok').onclick = tryKey;
-    lock.querySelector('#chl-in').onkeydown = e => { if (e.key === 'Enter') tryKey(); };
-    return;
-  }
-
-  if (!PREM) {
-    // free version: slower start
-    const wait = document.createElement('div');
-    wait.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#15161b;color:#e3e5eb;border:1px solid #2a2d38;border-radius:12px;padding:12px 16px;font:13px/1.45 system-ui,-apple-system,sans-serif';
-    document.documentElement.append(wait);
-    for (let i = FREE_WAIT; i > 0; i--) { wait.textContent = `Chess Hints (free) starts in ${i} s. Premium starts right away.`; await new Promise(r => setTimeout(r, 1000)); }
-    wait.remove();
-    if (window.__chessHints) return;
-  }
+  const PREM = true;                       // every feature is on; there is no key or free version any more
 
   // ---- settings ----
   const SF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js';
@@ -108,8 +44,7 @@
     busy: false, boardEl: null, orient: 'w', timer: null, appliedElo: null,
     analyzedKey: '', sug: null, lastR: null, dead: false,
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
-    tier: KEY.tier, keyExp: KEY.exp || 0,
-    opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 5 },   // opponent engine-match tracker
+    opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },   // opponent engine-match tracker
     arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
@@ -204,7 +139,7 @@
   const panel = document.createElement('div');
   panel.id = 'chint';
   panel.innerHTML = `
-    <div class="hd"><span><b>Chess <u>Hints</u></b><em class="tier" id="ch-tier"></em><em>Right Shift hides</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
+    <div class="hd"><span><b>Chess <u>Hints</u></b><em>Right Shift hides</em></span><span><button class="x" id="ch-min">\u2013</button><button class="x" id="ch-x">\u00d7</button></span></div>
     <div class="wrap" id="ch-body">
       <div class="side">
         <button data-tab="main" class="act">Main</button>
@@ -273,7 +208,6 @@
         </select></div>
         <div class="row"><span class="lbl">Skill <span id="ch-elov">2000</span></span><input id="ch-elo" type="range" min="1400" max="4000" step="10" value="2000"></div>
         <div class="row"><span class="lbl">Mistakes <span id="ch-missv">0%</span></span><input id="ch-miss" type="range" min="0" max="50" step="5" value="0"></div>
-        <div class="row"><span class="lbl">Key <span id="ch-keyinfo"></span></span><button class="btn" id="ch-key">Change key</button></div>
         <input id="ch-aimgf" type="file" accept="image/*" style="display:none">
       </div>
       <div class="pg cols" data-pg="profile" style="align-items:start">
@@ -797,7 +731,8 @@
   // While the opponent is thinking we ask the engine for its best moves in that position;
   // when the opponent moves we see whether the move was the engine's 1st choice (or in its top 3).
   // It is only a hint: strong players match the engine often, and a short game proves nothing.
-  const OPP_MIN = 8;                       // moves needed before a percentage is shown
+  const OPP_MIN = 8;                       // moves needed before the percentage gets a verdict
+  const OPP_SKIP = 4;                      // opening moves that are not counted
   const oppColor = () => S.color === 'w' ? 'b' : 'w';
   const isCol = (p, col) => !!p && (p === p.toUpperCase() ? 'w' : 'b') === col;
 
@@ -812,19 +747,25 @@
   }
 
   function showOpp() {
-    if (!PREM) { $('ch-opp').textContent = 'Opponent check: premium only'; return; }
     const o = S.opp;
-    if (o.n < OPP_MIN) { $('ch-opp').textContent = `Opponent check: ${o.n}/${OPP_MIN} moves so far`; return; }
+    if (!o.n) {
+      $('ch-opp').textContent = o.skipLeft > 0
+        ? `Opponent check: skipping the opening (${OPP_SKIP - o.skipLeft}/${OPP_SKIP} moves)`
+        : 'Opponent check: watching, no countable move yet';
+      return;
+    }
     const p1 = Math.round(o.top1 / o.n * 100), p3 = Math.round(o.top3 / o.n * 100);
-    const word = p1 >= 75 && o.n >= 15 ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
-    $('ch-opp').innerHTML = `Opponent engine match: <b>${p1}%</b>\n${p3}% in top 3 \u00b7 ${o.n} moves \u00b7 ${word}`;
+    // a percentage is shown from the first counted move, but it means little until OPP_MIN moves are in
+    const word = o.n < OPP_MIN ? `too early to say (${o.n}/${OPP_MIN})` : p1 >= 75 && o.n >= 15 ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
+    const top3 = o.plain ? '' : `${p3}% in top 3 \u00b7 `;
+    $('ch-opp').innerHTML = `Opponent engine match: <b>${p1}%</b>\n${top3}${o.n} moves \u00b7 ${word}`;
   }
 
   // opponent to move: get the engine's view of this position (once per position)
   function watchOpp(b) {
     const place = placementOf(b), o = S.opp;
     if (o.pend && o.pend.place === place) return;
-    const pend = o.pend = { place, board: { ...b }, cands: null, obvious: false, done: false };
+    const pend = o.pend = { place, board: { ...b }, cands: null, obvious: false, done: false, plain: S.safe };
     S.busy = true;
     analyze(fenFor(b, oppColor()), S.safe, 700)
       .then(r => { pend.cands = r.cands; pend.obvious = r.obvious; })
@@ -838,8 +779,11 @@
     if (!pd || pd.done || !pd.cands || placementOf(b) === pd.place) return;
     pd.done = true;
     const mv = moveBetween(pd.board, b, oppColor());
-    if (!mv || pd.obvious || pd.cands.length < 2) return;        // unclear, forced or obvious moves tell us nothing
-    if (o.skipLeft > 0) { o.skipLeft--; return; }                // opening moves are theory, not evidence
+    // Plain search gives one line only (it is what the panel falls back to when the full search fails here).
+    // The check used to need two lines, so in plain search it never counted a single move.
+    if (!mv || pd.obvious || (!pd.plain && pd.cands.length < 2)) return;   // unclear, forced or obvious moves tell us nothing
+    if (o.skipLeft > 0) { o.skipLeft--; showOpp(); return; }     // opening moves are theory, not evidence
+    if (pd.plain) o.plain = true;
     const i = pd.cands.findIndex(c => c.move.slice(0, 4) === mv);
     o.n++;
     if (i === 0) o.top1++;
@@ -849,8 +793,6 @@
 
   // ---- loop: keep the arrow on the board, suggest when it's my turn ----
   function tick() {
-    // a free key runs out after 24 hours: lock again
-    if (S.keyExp && Date.now() > S.keyExp) { window.__chessHints.destroy(); chessHintsMain(); return; }
     applyFake();
     const b = readBoard();
     if (!b) { arrow.style.display = 'none'; return; }
@@ -865,7 +807,7 @@
     if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
     if (S.busy) return;
     // new game on the board: start the opponent check again
-    if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < 5)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 5 }; showOpp(); }
+    if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < OPP_SKIP)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; showOpp(); }
     const mine = isMyTurn(b);
     if (mine === false) { if (PREM) watchOpp(b); if (S.auto && !S.sug) setStatus('Opponent to move\u2026'); return; }
     if (mine === true) scoreOpp(b);
@@ -998,32 +940,8 @@
   $('ch-clear').onclick = () => clearSuggestion();
   $('ch-auto').onclick = () => { S.auto = !S.auto; paintAuto(); if (!S.auto) setStatus('Auto-suggest off \u2013 press Suggest now'); };
 
-  // ---- free / premium ----
-  panel.classList.toggle('prem', PREM);
-  $('ch-tier').textContent = PREM ? 'PREMIUM' : 'FREE';
-  const hoursLeft = () => Math.max(1, Math.ceil((S.keyExp - Date.now()) / 3600000));
-  $('ch-keyinfo').textContent = PREM ? 'premium' : hoursLeft() + ' h left';
-  $('ch-key').onclick = () => {
-    try { localStorage.removeItem('chKey'); } catch (e) {}
-    window.__chessHints.destroy();
-    chessHintsMain();
-  };
-  if (!PREM) {
-    // free version limits
-    $('ch-elo').max = FREE_MAX_SKILL;
-    if (S.elo > FREE_MAX_SKILL) { S.elo = FREE_MAX_SKILL; $('ch-elo').value = S.elo; $('ch-elov').textContent = S.elo; }
-    S.pick = '1'; $('ch-pick').value = '1'; $('ch-pick').disabled = true;
-    S.arr.shape = 'blade'; S.arr.count = 1;
-    $('ch-ashape').value = 'blade'; $('ch-ashape').disabled = true;
-    $('ch-acount').value = '1'; $('ch-acount').disabled = true;
-    $('ch-aimgrow').style.display = 'none';
-    S.fake.on = false; $('ch-fk').classList.remove('on');
-    const prof = panel.querySelector('[data-pg="profile"]');
-    prof.querySelectorAll('input,button').forEach(e => { e.disabled = true; });
-    const n = document.createElement('div'); n.className = 'lockn'; n.textContent = 'Profile changes are premium only.';
-    prof.prepend(n);
-    showOpp();
-  }
+  panel.classList.add('prem');
+  showOpp();
 
   // ---- start ----
   readBoard();
