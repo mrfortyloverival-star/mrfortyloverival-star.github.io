@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      6.8
+// @version      7.0
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -46,7 +46,7 @@
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
     opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },
     mineChk: { n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },            // the same bot check, for my own moves
-    acc: { me: { n: 0, sum: 0 }, opp: { n: 0, sum: 0 }, pend: null, win: true },   // accuracy of both players   // opponent engine-match tracker
+    acc: { me: { n: 0, sum: 0 }, opp: { n: 0, sum: 0 }, pend: null, grades: {}, last: null },   // accuracy of both players   // opponent engine-match tracker
     arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
@@ -97,6 +97,7 @@
     #chint .pg .row,#chint .pg .note,#chint .pg .list div{break-inside:avoid}
     #chint .pg .row:first-child,#chint .col .row:first-child{margin-top:0}
     #chint .pg>.sec{column-span:all}
+    #chint .gb{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;color:#fff;font-size:10px;font-weight:800;margin-right:6px;vertical-align:-3px}
     #chint .ahd{grid-column:1/-1;margin:4px 0 8px;font-weight:800;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--a);display:flex;align-items:baseline;gap:8px}
     #chint .ahd:not(:first-child){margin-top:14px}
     #chint .ahd span{font-weight:500;font-size:11px;letter-spacing:0;text-transform:none;color:#8a8e9b}
@@ -168,6 +169,7 @@
             <div class="sub" id="ch-mat"></div>
           </div>
           <div class="sub" id="ch-status">Starting engine\u2026</div>
+          <div id="ch-last" style="margin-top:6px;text-align:center;font-weight:800;font-size:14px;min-height:18px"></div>
           <div class="sub" id="ch-dbg" style="font-size:10px;word-break:break-all"></div>
         </div>
         <div class="col">
@@ -225,6 +227,7 @@
         <div class="ahd">Accuracy <span>100% = the best move every time</span></div>
         <div class="acard"><div class="who">You</div><div class="ring" id="cha-mer"><div id="cha-me">\u2013</div></div><div class="sub" id="cha-men">no moves yet</div></div>
         <div class="acard"><div class="who">Opponent</div><div class="ring" id="cha-opr"><div id="cha-op">\u2013</div></div><div class="sub" id="cha-opn">no moves yet</div></div>
+        <div class="sub" id="ch-tally" style="grid-column:1/-1;margin-top:8px;line-height:1.6">Your move grades show here.</div>
         <div class="ahd">Bot check <span>how often the engine's top move was played</span></div>
         <div class="acard"><div class="who">You</div><div class="ring" id="chb-mer"><div id="chb-me">\u2013</div></div><div class="sub" id="chb-men">no moves yet</div></div>
         <div class="acard"><div class="who">Opponent</div><div class="ring" id="chb-opr"><div id="chb-op">\u2013</div></div><div class="sub" id="chb-opn">no moves yet</div></div>
@@ -292,7 +295,7 @@
       window.removeEventListener('keydown', onKey);
       if (worker) worker.terminate();
       restoreFake();
-      panel.remove(); arrow.remove(); style.remove(); window.__chessHints = null;
+      panel.remove(); arrow.remove(); badge.remove(); style.remove(); window.__chessHints = null;
     }
   };
 
@@ -430,7 +433,8 @@
           if (d) p.depth = +d[1];
           if (cp) { p.cp = +cp[1]; p.mate = null; }
           if (mt) { p.mate = +mt[1]; p.cp = null; }
-          p.move = line.split(' pv ')[1].split(' ')[0];
+          p.pv = line.split(' pv ')[1].trim().split(' ');
+          p.move = p.pv[0];
           // obvious move: only one legal move, or the top move is 1.5+ pawns better than the next one.
           // Stop thinking and answer right away.
           const p1 = pvs[1], p2 = pvs[2];
@@ -444,7 +448,7 @@
           const cands = [];
           for (let k = 1; k <= LINES; k++) {
             const p = pvs[k];
-            if (p && p.move && !cands.some(c => c.move === p.move)) cands.push({ move: p.move, cp: p.cp, mate: p.mate });
+            if (p && p.move && !cands.some(c => c.move === p.move)) cands.push({ move: p.move, cp: p.cp, mate: p.mate, pv: p.pv });
           }
           cands.sort((x, y) => val(y) - val(x));          // best score first
           resolve({ best: line.split(' ')[1], depth: (pvs[1] || {}).depth || 0, cands, obvious });
@@ -827,27 +831,101 @@
   // into a 0-100 score with the usual accuracy curve, and the window shows the average for each player.
   const accCp = c => c.cp != null ? Math.max(-1500, Math.min(1500, c.cp)) : (c.mate > 0 ? 1500 : -1500);
   const winPct = cp => 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
-  function countAcc(who, bestCp, cp) {
+  // ---- move grades (for my own moves) ----
+  // The grade comes from how much winning chance the move gave away. "Brilliant" is a best move that also gives
+  // up material in the engine's own line (a sacrifice that works).
+  // Names, colours and marks follow chess.com's game review.
+  const GRADES = {
+    Brilliant: ['#26c2a3', '!!'], Great: ['#749bbf', '!'], Best: ['#81b64c', '\u2605'], Excellent: ['#81b64c', '\u2714'],
+    Good: ['#95b776', '\u2713'], Book: ['#d5a47d', 'B'], Inaccuracy: ['#f7c631', '?!'], Mistake: ['#ffa459', '?'],
+    Miss: ['#ff7769', '\u2715'], Blunder: ['#fa412d', '??']
+  };
+  const MAT = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  const matDiff = (b, col) => {
+    let d = 0;
+    for (const sq in b) { const p = b[sq]; if (p) d += MAT[p.toLowerCase()] * (isCol(p, col) ? 1 : -1); }
+    return d;
+  };
+  // does the engine's line start with me giving up 2+ points of material that I do not get straight back?
+  function isSacrifice(board, pv, col) {
+    if (!board || !pv || pv.length < 3) return false;
+    const b = { ...board }, before = matDiff(b, col);
+    for (const m of pv.slice(0, 3)) {
+      const from = m.slice(0, 2), to = m.slice(2, 4), p = b[from];
+      if (!p) return false;
+      delete b[from];
+      b[to] = m[4] ? (p === p.toUpperCase() ? m[4].toUpperCase() : m[4]) : p;
+    }
+    return matDiff(b, col) - before <= -2;
+  }
+  // drop = winning chances given away, in points out of 100. The limits are chess.com's published ones
+  // (0.02 / 0.05 / 0.10 / 0.20 of expected score).
+  function gradeMove(drop, info) {
+    const a = S.acc, c = info.cand, cs = info.cands;
+    let g;
+    if (info.i === 0 || drop <= 0.5) {
+      const cp = c ? accCp(c) : 0;
+      // Great: the only move that keeps the position (the next best line is much worse)
+      const onlyMove = cs && cs.length > 1 && winPct(accCp(cs[0])) - winPct(accCp(cs[1])) >= 10;
+      g = c && cp > -50 && cp < 700 && isSacrifice(info.board, c.pv, S.color) ? 'Brilliant' : onlyMove ? 'Great' : 'Best';
+    } else g = drop <= 2 ? 'Excellent' : drop <= 5 ? 'Good' : drop <= 10 ? 'Inaccuracy' : drop <= 20 ? 'Mistake' : 'Blunder';
+    // Miss: the opponent had just gone wrong and this move let them off
+    if (g === 'Mistake' && a.oppDrop >= 10) g = 'Miss';
+    // Book: a sound move in the first moves of the game (there is no opening book here, so this is by move number)
+    if (a.me.n <= 5 && (g === 'Best' || g === 'Excellent' || g === 'Good')) g = 'Book';
+    a.grades[g] = (a.grades[g] || 0) + 1;
+    a.last = { g, mv: info.mv };
+    showGrades();
+  }
+  function showGrades() {
+    const l = S.acc.last, el = $('ch-last');
+    el.innerHTML = l ? `<span class="gb" style="background:${GRADES[l.g][0]}">${GRADES[l.g][1]}</span>${l.mv.slice(0, 2)} \u2192 ${l.mv.slice(2, 4)} is ${/^[AEI]/.test(l.g) ? 'an' : 'a'} ${l.g.toLowerCase()}${l.g === 'Best' || l.g === 'Book' || l.g === 'Great' || l.g === 'Good' || l.g === 'Excellent' ? ' move' : ''}` : '';
+    el.style.color = l ? GRADES[l.g][0] : '';
+    $('ch-tally').innerHTML = Object.keys(GRADES).filter(g => S.acc.grades[g])
+      .map(g => `<span style="white-space:nowrap;color:${GRADES[g][0]}"><span class="gb" style="background:${GRADES[g][0]}">${GRADES[g][1]}</span>${S.acc.grades[g]} ${g}</span>`).join(' &nbsp; ') || 'Your move grades show here.';
+    drawBadge();
+  }
+  // the round mark on the square the move landed on, like in chess.com's review
+  const badge = document.createElement('div');
+  badge.style.cssText = 'position:fixed;z-index:2147483645;display:none;border-radius:50%;color:#fff;font:800 12px/1 system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.45);border:1.5px solid rgba(255,255,255,.85)';
+  document.documentElement.append(badge);
+  function drawBadge() {
+    const l = S.acc.last;
+    if (!l || !S.boardEl) { badge.style.display = 'none'; return; }
+    const r = S.boardEl.getBoundingClientRect(), size = r.width / 8, c = local(l.mv.slice(2, 4), size), d = Math.max(16, size * 0.36);
+    badge.style.display = 'grid'; badge.style.placeItems = 'center';
+    badge.style.width = badge.style.height = d + 'px';
+    badge.style.fontSize = d * 0.52 + 'px';
+    badge.style.left = r.left + c.x + size * 0.5 - d * 0.75 + 'px';
+    badge.style.top = r.top + c.y - size * 0.5 - d * 0.25 + 'px';
+    badge.style.background = GRADES[l.g][0];
+    badge.textContent = GRADES[l.g][1];
+  }
+
+  function countAcc(who, bestCp, cp, info) {
     const drop = Math.max(0, winPct(bestCp) - winPct(cp));
     who.n++;
     who.sum += Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
+    if (info && who === S.acc.me) gradeMove(drop, info);
+    if (who === S.acc.opp) S.acc.oppDrop = drop;                  // remembered for "Miss"
+    else S.acc.oppDrop = 0;
     showAcc();
   }
   // A move that is one of the engine's lines is scored from that line. Any other move (usually a mistake) has
   // no score yet, so it waits until the position after it has been looked at: `slot` holds it until then.
   // Before v6.4 such moves were guessed as "a bit worse than the worst line", which hid real blunders.
-  function addAcc(who, cands, mv, slot, place) {
+  function addAcc(who, cands, mv, slot, place, board) {
     if (!cands || !cands.length) return;
     const i = cands.findIndex(c => c.move.slice(0, 4) === mv);
-    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]));
-    else S.acc[slot] = { best: accCp(cands[0]), place };
+    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]), { mv, i, cand: cands[i], cands, board });
+    else S.acc[slot] = { best: accCp(cands[0]), place, mv };
   }
   // the position after the waiting move was analysed for the side now to move: its score, turned around
   function settleAcc(who, slot, place, cands) {
     const w = S.acc[slot];
     if (!w || !cands || !cands.length) return;
     S.acc[slot] = null;
-    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]));
+    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]), { mv: w.mv, i: -1 });
   }
   // my move: compare the board now with the one I was given a suggestion for
   function scoreMine(b) {
@@ -855,7 +933,7 @@
     if (!pd || placementOf(b) === pd.place) return;
     S.acc.pend = null;
     const mv = moveBetween(pd.board, b, S.color);
-    if (mv) addAcc(S.acc.me, pd.cands, mv, 'waitMe', placementOf(b));
+    if (mv) addAcc(S.acc.me, pd.cands, mv, 'waitMe', placementOf(b), pd.board);
     const o = S.mineChk;
     if (!mv || pd.obvious || (!pd.plain && pd.cands.length < 2)) return;   // same rules as for the opponent
     if (o.skipLeft > 0) { o.skipLeft--; showOpp(); return; }
@@ -870,7 +948,7 @@
     const a = S.acc, q = $;
     const line = (w, id) => {
       const v = w.n ? w.sum / w.n : 0;
-      q(id).textContent = w.n ? v.toFixed(1) + '%' : '\u2013';
+      q(id).textContent = w.n ? (v >= 99.95 ? '100%' : v.toFixed(1) + '%') : '\u2013';
       q(id + 'r').style.setProperty('--p', v.toFixed(1));
       q(id + 'n').textContent = w.n ? `${w.n} move${w.n === 1 ? '' : 's'}` : 'no moves yet';
     };
@@ -912,6 +990,7 @@
     const b = readBoard();
     if (!b) { arrow.style.display = 'none'; return; }
     showMaterial(b);
+    drawBadge();
     if (!S.colorTouched && S.color !== S.orient) { S.color = S.orient; paintColor(); }
     const key = keyOf(b);
 
@@ -922,7 +1001,7 @@
     if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
     if (S.busy) return;
     // new game on the board: start the opponent check again
-    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; S.acc.waitMe = null; S.acc.waitOpp = null; showAcc(); }
+    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; S.acc.waitMe = null; S.acc.waitOpp = null; S.acc.grades = {}; S.acc.last = null; S.acc.oppDrop = 0; showGrades(); showAcc(); }
     if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < OPP_SKIP || S.mineChk.n || S.mineChk.skipLeft < OPP_SKIP)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; S.mineChk = { n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; showOpp(); }
     const mine = isMyTurn(b);
     if (mine !== null) scoreMine(b);
