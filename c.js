@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      6.7
+// @version      6.8
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -97,6 +97,15 @@
     #chint .pg .row,#chint .pg .note,#chint .pg .list div{break-inside:avoid}
     #chint .pg .row:first-child,#chint .col .row:first-child{margin-top:0}
     #chint .pg>.sec{column-span:all}
+    #chint .ahd{grid-column:1/-1;margin:4px 0 8px;font-weight:800;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--a);display:flex;align-items:baseline;gap:8px}
+    #chint .ahd:not(:first-child){margin-top:14px}
+    #chint .ahd span{font-weight:500;font-size:11px;letter-spacing:0;text-transform:none;color:#8a8e9b}
+    #chint .acard{text-align:center;padding:10px 8px 9px;border-radius:14px;border:1px solid rgba(var(--rgb),.28);background:radial-gradient(120% 90% at 50% 0%,rgba(var(--rgb),.16),rgba(20,21,27,.2) 70%);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+    #chint .acard .who{font-size:12px;color:#c9ccd6;font-weight:600}
+    #chint .ring{--p:0;--c:var(--a);width:92px;height:92px;border-radius:50%;margin:7px auto 6px;display:grid;place-items:center;background:conic-gradient(var(--c) calc(var(--p)*1%),rgba(255,255,255,.07) 0);filter:drop-shadow(0 0 10px rgba(var(--rgb),.35))}
+    #chint .ring>div{width:74px;height:74px;border-radius:50%;background:#14151b;display:grid;place-items:center;font-weight:800;font-size:19px;color:#fff;font-variant-numeric:tabular-nums}
+    #chint .abtn{grid-column:1/-1;margin-top:12px;padding:10px;border:0;border-radius:10px;font:inherit;font-weight:800;color:#0b0e14;cursor:pointer;background:linear-gradient(90deg,var(--a),#fff 160%);box-shadow:0 4px 18px rgba(var(--rgb),.35)}
+    #chint .abtn:hover{filter:brightness(1.1)}
     #chint .sec{color:#8a8e9b;font-size:12px;font-weight:600;margin:0 0 6px}
     #chint .row{display:flex;gap:8px;margin:8px 0;align-items:center;min-height:26px}
     #chint .lbl{flex:1;color:#e3e5eb;white-space:nowrap}
@@ -213,13 +222,15 @@
         <input id="ch-aimgf" type="file" accept="image/*" style="display:none">
       </div>
       <div class="pg cols" data-pg="acc" style="align-items:start">
-        <div class="box" style="text-align:center"><div class="sub">You</div><div class="big" id="cha-me">\u2013</div><div class="sub" id="cha-men">no moves yet</div></div>
-        <div class="box" style="text-align:center"><div class="sub">Opponent</div><div class="big" id="cha-op">\u2013</div><div class="sub" id="cha-opn">no moves yet</div></div>
-        <div class="sub" style="grid-column:1/-1;margin-top:8px">Accuracy: 100% = the best move was played every time.</div>
-        <div class="sub" style="grid-column:1/-1;margin:14px 0 6px;font-weight:700;color:#fff;font-size:14px">Bot check \u00b7 how often the engine's top move was played</div>
-        <div class="box" style="text-align:center" title="A high number is a hint, not proof."><div class="sub">You</div><div class="big" id="chb-me">\u2013</div><div class="sub" id="chb-men">waiting for moves</div></div>
-        <div class="box" style="text-align:center" title="A high number is a hint, not proof."><div class="sub">Opponent</div><div class="big" id="chb-op">\u2013</div><div class="sub" id="chb-opn">waiting for moves</div></div>
+        <div class="ahd">Accuracy <span>100% = the best move every time</span></div>
+        <div class="acard"><div class="who">You</div><div class="ring" id="cha-mer"><div id="cha-me">\u2013</div></div><div class="sub" id="cha-men">no moves yet</div></div>
+        <div class="acard"><div class="who">Opponent</div><div class="ring" id="cha-opr"><div id="cha-op">\u2013</div></div><div class="sub" id="cha-opn">no moves yet</div></div>
+        <div class="ahd">Bot check <span>how often the engine's top move was played</span></div>
+        <div class="acard"><div class="who">You</div><div class="ring" id="chb-mer"><div id="chb-me">\u2013</div></div><div class="sub" id="chb-men">no moves yet</div></div>
+        <div class="acard"><div class="who">Opponent</div><div class="ring" id="chb-opr"><div id="chb-op">\u2013</div></div><div class="sub" id="chb-opn">no moves yet</div></div>
         <div class="sub" style="grid-column:1/-1;margin-top:8px">A real person is usually 30\u201350%. High match and high accuracy together point to an engine.</div>
+        <button class="abtn" id="ch-lumi" title="Copies this game's moves and opens Lumichess for a deep review">Check game on Lumichess</button>
+        <div class="sub" id="ch-lumin" style="grid-column:1/-1"></div>
       </div>
       <div class="pg cols" data-pg="profile" style="align-items:start">
         <div class="col">
@@ -761,20 +772,23 @@
 
   // Bot check for both players: how often the move was the engine's first choice.
   function showOpp() {
-    const one = (o, big, small) => {
+    const one = (o, id) => {
+      const big = id, small = id + 'n', ring = $(id + 'r');
       if (!o.n) {
-        $(big).textContent = '\u2013';
+        $(big).textContent = '\u2013'; ring.style.setProperty('--p', 0);
         $(small).textContent = o.skipLeft > 0 ? `skipping the opening (${OPP_SKIP - o.skipLeft}/${OPP_SKIP})` : 'no countable move yet';
         return;
       }
       const p1 = Math.round(o.top1 / o.n * 100), p3 = Math.round(o.top3 / o.n * 100);
       // shown from the first counted move, but it means little until OPP_MIN moves are in
-      const word = o.n < OPP_MIN ? `too early to say (${o.n}/${OPP_MIN})` : p1 >= 75 && o.n >= 15 ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
+      const hot = p1 >= 75 && o.n >= 15;
+      const word = o.n < OPP_MIN ? `too early to say (${o.n}/${OPP_MIN})` : hot ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
       $(big).textContent = p1 + '%';
-      $(big).style.color = o.n >= OPP_MIN && p1 >= 75 && o.n >= 15 ? '#ff6b6b' : '';
+      ring.style.setProperty('--p', p1);
+      ring.style.setProperty('--c', hot ? '#ff5d5d' : p1 >= 60 && o.n >= OPP_MIN ? '#ffd23f' : 'var(--a)');
       $(small).textContent = (o.plain ? '' : `${p3}% in top 3 \u00b7 `) + `${o.n} moves \u00b7 ${word}`;
     };
-    one(S.mineChk, 'chb-me', 'chb-men'); one(S.opp, 'chb-op', 'chb-opn');
+    one(S.mineChk, 'chb-me'); one(S.opp, 'chb-op');
   }
 
   // opponent to move: get the engine's view of this position (once per position)
@@ -854,12 +868,43 @@
   }
   function showAcc() {
     const a = S.acc, q = $;
-    const line = (w, big, small) => {
-      q(big).textContent = w.n ? (w.sum / w.n).toFixed(1) + '%' : '\u2013';
-      q(small).textContent = w.n ? `${w.n} move${w.n === 1 ? '' : 's'}` : 'no moves yet';
+    const line = (w, id) => {
+      const v = w.n ? w.sum / w.n : 0;
+      q(id).textContent = w.n ? v.toFixed(1) + '%' : '\u2013';
+      q(id + 'r').style.setProperty('--p', v.toFixed(1));
+      q(id + 'n').textContent = w.n ? `${w.n} move${w.n === 1 ? '' : 's'}` : 'no moves yet';
     };
-    line(a.me, 'cha-me', 'cha-men'); line(a.opp, 'cha-op', 'cha-opn');
+    line(a.me, 'cha-me'); line(a.opp, 'cha-op');
   }
+
+  // ---- Check game on Lumichess ----
+  // Reads the moves from chess.com's own move list, copies them as PGN and opens Lumichess, where the user
+  // pastes them under "PGN" for a deep review. Nothing about the user is sent anywhere by this script.
+  function gamePgn() {
+    const moves = [...document.querySelectorAll('wc-simple-move-list .main-line-ply, .move-list .main-line-ply')].map(n => {
+      const el = n.querySelector('.node-highlight-content') || n;
+      const fig = el.querySelector('[data-figurine]');
+      return ((fig ? fig.getAttribute('data-figurine') : '') + el.textContent).replace(/\s+/g, '');
+    }).filter(Boolean);
+    if (!moves.length) return '';
+    let out = '';
+    moves.forEach((m, i) => { out += (i % 2 === 0 ? (i / 2 + 1) + '. ' : '') + m + ' '; });
+    return out.trim() + ' *';
+  }
+  $('ch-lumi').onclick = async () => {
+    const pgn = gamePgn(), note = $('ch-lumin');
+    if (!pgn) { note.textContent = 'No moves found yet. Play some moves first.'; return; }
+    let copied = false;
+    try { await navigator.clipboard.writeText(pgn); copied = true; } catch (e) {}
+    if (!copied) {
+      const ta = document.createElement('textarea'); ta.value = pgn; ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(ta); ta.select();
+      try { copied = document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+    }
+    window.open('https://lumichess.com/home', '_blank', 'noopener');
+    note.textContent = copied ? 'Game copied. On Lumichess press PGN, paste, then Review game.' : 'Could not copy the game. Lumichess is open: use your Chess.com username there.';
+  };
 
   // ---- loop: keep the arrow on the board, suggest when it's my turn ----
   function tick() {
