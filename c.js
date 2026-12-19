@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      6.2
+// @version      6.3
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -44,7 +44,8 @@
     busy: false, boardEl: null, orient: 'w', timer: null, appliedElo: null,
     analyzedKey: '', sug: null, lastR: null, dead: false,
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
-    opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },   // opponent engine-match tracker
+    opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },
+    acc: { me: { n: 0, sum: 0 }, opp: { n: 0, sum: 0 }, pend: null, win: true },   // accuracy of both players   // opponent engine-match tracker
     arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
@@ -161,6 +162,7 @@
         <div class="col">
           <div class="list" id="ch-list"></div>
           <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
+          <div class="row"><span class="lbl">Accuracy window</span><button class="tg on" id="ch-accw"></button></div>
           <div class="opp" id="ch-opp" title="How often the opponent played the engine's top move. A high number is a hint, not proof.">Opponent check: waiting for moves</div>
         </div>
       </div>
@@ -264,6 +266,7 @@
     destroy() {
       S.dead = true;
       clearInterval(S.timer);
+      window.removeEventListener('mousemove', accMove); window.removeEventListener('mouseup', accUp); accBox.remove();
       window.removeEventListener('mousemove', mm);
       window.removeEventListener('mouseup', mu);
       window.removeEventListener('resize', onResize);
@@ -637,6 +640,7 @@
       if (!now || keyOf(now) !== key) { setStatus('Position changed \u2013 rethinking'); S.analyzedKey = ''; return; }
       if (!r.cands.length) { clearSuggestion(); S.lastR = null; render({ cands: [], depth: 0 }, -1); setStatus('No legal moves'); return; }
       r.board = b;
+      S.acc.pend = { place: placementOf(b), board: { ...b }, cands: r.cands, plain: S.safe };   // to rate the move I really play
       const idx = pickIndex(r);
       S.lastR = r;
       showWinning(r.cands[0]);
@@ -779,6 +783,7 @@
     if (!pd || pd.done || !pd.cands || placementOf(b) === pd.place) return;
     pd.done = true;
     const mv = moveBetween(pd.board, b, oppColor());
+    if (mv) addAcc(S.acc.opp, pd.cands, mv, pd.plain);           // accuracy counts every move, opening and obvious ones too
     // Plain search gives one line only (it is what the panel falls back to when the full search fails here).
     // The check used to need two lines, so in plain search it never counted a single move.
     if (!mv || pd.obvious || (!pd.plain && pd.cands.length < 2)) return;   // unclear, forced or obvious moves tell us nothing
@@ -790,6 +795,67 @@
     if (i >= 0 && i < 3) o.top3++;
     showOpp();
   }
+
+  // ---- accuracy (own window) ----
+  // Each move is compared with the engine's best move in that position. The loss in winning chances is turned
+  // into a 0-100 score with the usual accuracy curve, and the window shows the average for each player.
+  const accCp = c => c.cp != null ? Math.max(-1500, Math.min(1500, c.cp)) : (c.mate > 0 ? 1500 : -1500);
+  const winPct = cp => 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
+  function addAcc(who, cands, mv, plain) {
+    if (!cands || !cands.length) return;
+    const i = cands.findIndex(c => c.move.slice(0, 4) === mv);
+    let cp;
+    if (i >= 0) cp = accCp(cands[i]);
+    else if (plain) return;                                      // one line only: a different move cannot be scored
+    else cp = accCp(cands[cands.length - 1]) - 40;               // not among the engine's lines: worse than the worst of them
+    const drop = Math.max(0, winPct(accCp(cands[0])) - winPct(cp));
+    who.n++;
+    who.sum += Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
+    showAcc();
+  }
+  // my move: compare the board now with the one I was given a suggestion for
+  function scoreMine(b) {
+    const pd = S.acc.pend;
+    if (!pd || placementOf(b) === pd.place) return;
+    S.acc.pend = null;
+    const mv = moveBetween(pd.board, b, S.color);
+    if (mv) addAcc(S.acc.me, pd.cands, mv, pd.plain);
+  }
+  const accBox = document.createElement('div');
+  accBox.id = 'chint-acc';
+  accBox.style.cssText = 'position:fixed;left:16px;bottom:16px;width:210px;z-index:2147483646;background:#15161b;color:#e3e5eb;border:1px solid #2a2d38;border-radius:12px;font:13px/1.4 system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.5);user-select:none';
+  accBox.innerHTML = `
+    <div id="cha-hd" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;cursor:move;border-bottom:1px solid #2a2d38"><b style="color:#fff">Accuracy</b><button id="cha-x" style="background:none;border:0;color:#8a8e9b;font-size:16px;cursor:pointer;padding:0">\u00d7</button></div>
+    <div style="padding:10px 12px">
+      <div style="display:flex;justify-content:space-between;align-items:baseline"><span>You</span><b id="cha-me" style="font-size:22px;color:#3ddc97">\u2013</b></div>
+      <div id="cha-men" style="color:#8a8e9b;font-size:11px;margin-bottom:8px">no moves yet</div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline"><span>Opponent</span><b id="cha-op" style="font-size:22px;color:#fff">\u2013</b></div>
+      <div id="cha-opn" style="color:#8a8e9b;font-size:11px">no moves yet</div>
+    </div>`;
+  document.documentElement.append(accBox);
+  function showAcc() {
+    const a = S.acc, q = id => accBox.querySelector('#' + id);
+    const line = (w, big, small) => {
+      q(big).textContent = w.n ? (w.sum / w.n).toFixed(1) + '%' : '\u2013';
+      q(small).textContent = w.n ? `${w.n} move${w.n === 1 ? '' : 's'}` : 'no moves yet';
+    };
+    line(a.me, 'cha-me', 'cha-men'); line(a.opp, 'cha-op', 'cha-opn');
+    accBox.style.display = a.win ? '' : 'none';
+    $('ch-accw').classList.toggle('on', a.win);
+  }
+  accBox.querySelector('#cha-x').onclick = () => { S.acc.win = false; showAcc(); };
+  let accDrag = null;
+  accBox.querySelector('#cha-hd').addEventListener('mousedown', e => {
+    if (e.target.id === 'cha-x') return;
+    const r = accBox.getBoundingClientRect();
+    accDrag = [e.clientX - r.left, e.clientY - r.top]; e.preventDefault();
+  });
+  const accMove = e => {
+    if (!accDrag) return;
+    accBox.style.left = Math.max(0, e.clientX - accDrag[0]) + 'px'; accBox.style.top = Math.max(0, e.clientY - accDrag[1]) + 'px'; accBox.style.bottom = 'auto';
+  };
+  const accUp = () => { accDrag = null; };
+  window.addEventListener('mousemove', accMove); window.addEventListener('mouseup', accUp);
 
   // ---- loop: keep the arrow on the board, suggest when it's my turn ----
   function tick() {
@@ -807,8 +873,10 @@
     if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
     if (S.busy) return;
     // new game on the board: start the opponent check again
+    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; showAcc(); }
     if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < OPP_SKIP)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; showOpp(); }
     const mine = isMyTurn(b);
+    if (mine !== null) scoreMine(b);
     if (mine === false) { if (PREM) watchOpp(b); if (S.auto && !S.sug) setStatus('Opponent to move\u2026'); return; }
     if (mine === true) scoreOpp(b);
     if (!S.auto) return;
@@ -938,6 +1006,8 @@
     clearSuggestion();
   };
   $('ch-clear').onclick = () => clearSuggestion();
+  $('ch-accw').onclick = () => { S.acc.win = !S.acc.win; showAcc(); };
+  showAcc();
   $('ch-auto').onclick = () => { S.auto = !S.auto; paintAuto(); if (!S.auto) setStatus('Auto-suggest off \u2013 press Suggest now'); };
 
   panel.classList.add('prem');
