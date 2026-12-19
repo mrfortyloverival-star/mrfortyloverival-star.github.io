@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      7.0
+// @version      7.2
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -46,7 +46,7 @@
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
     opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },
     mineChk: { n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },            // the same bot check, for my own moves
-    acc: { me: { n: 0, sum: 0 }, opp: { n: 0, sum: 0 }, pend: null, grades: {}, last: null },   // accuracy of both players   // opponent engine-match tracker
+    acc: { me: { n: 0, sum: 0 }, opp: { n: 0, sum: 0 }, pend: null, grades: {}, oppGrades: {}, last: null, oppLast: null, prevDrop: { me: 0, opp: 0 } },   // accuracy of both players   // opponent engine-match tracker
     arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
     real: { me: { name: '', pic: '' }, opp: { name: '', pic: '' } }
@@ -57,15 +57,15 @@
   const style = document.createElement('style');
   style.textContent = `
     #chint{--a:#3ddc97;--a2:#17694a;--rgb:61,220,151;
-      position:fixed;right:16px;bottom:16px;width:490px;max-width:calc(100vw - 32px);z-index:2147483647;color:#e3e5eb;background:#15161b;
-      border:1px solid #23252d;border-radius:12px;overflow:hidden;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+      position:fixed;right:16px;bottom:16px;width:420px;max-width:calc(100vw - 32px);z-index:2147483647;color:#e3e5eb;background:#15161b;
+      border:1px solid #23252d;border-radius:12px;overflow:hidden;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;
       box-shadow:0 10px 28px rgba(0,0,0,.45);user-select:none}
     #chint[data-theme=water]{--a:#4db8ff;--a2:#17568a;--rgb:77,184,255}
     #chint[data-theme=flame]{--a:#ff7a3d;--a2:#a33a12;--rgb:255,122,61}
     #chint[data-theme=thunder]{--a:#ffd23f;--a2:#8a6a00;--rgb:255,210,63}
     #chint[data-theme=mist]{--a:#4fe0d0;--a2:#12706a;--rgb:79,224,208}
     #chint[data-theme=purple]{--a:#a78bfa;--a2:#4c3a99;--rgb:167,139,250}
-    #chint .hd{display:flex;justify-content:space-between;align-items:center;padding:9px 14px 7px;cursor:move}
+    #chint .hd{display:flex;justify-content:space-between;align-items:center;padding:7px 12px 5px;cursor:move}
     #chint .hd b{color:#fff;font-size:14px;font-weight:600}
     #chint .hd b u{text-decoration:none;color:var(--a)}
     #chint .hd em{font-style:normal;color:#666a76;font-size:11px;margin-left:8px}
@@ -90,7 +90,7 @@
       color:#8a8e9b;font:inherit;cursor:pointer}
     #chint .side button:hover{color:#d5d7de}
     #chint .side button.act{color:var(--a);background:rgba(var(--rgb),.12);font-weight:600}
-    #chint .pg{padding:12px 16px 14px;display:none}
+    #chint .pg{padding:9px 12px 11px;display:none}
     #chint .pg.show{display:block}
     #chint .pg.show.two{column-count:2;column-gap:20px}
     #chint .pg.show.cols{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;align-items:center;column-count:auto}
@@ -101,11 +101,11 @@
     #chint .ahd{grid-column:1/-1;margin:4px 0 8px;font-weight:800;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--a);display:flex;align-items:baseline;gap:8px}
     #chint .ahd:not(:first-child){margin-top:14px}
     #chint .ahd span{font-weight:500;font-size:11px;letter-spacing:0;text-transform:none;color:#8a8e9b}
-    #chint .acard{text-align:center;padding:10px 8px 9px;border-radius:14px;border:1px solid rgba(var(--rgb),.28);background:radial-gradient(120% 90% at 50% 0%,rgba(var(--rgb),.16),rgba(20,21,27,.2) 70%);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+    #chint .acard{text-align:center;padding:7px 6px 7px;border-radius:14px;border:1px solid rgba(var(--rgb),.28);background:radial-gradient(120% 90% at 50% 0%,rgba(var(--rgb),.16),rgba(20,21,27,.2) 70%);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
     #chint .acard .who{font-size:12px;color:#c9ccd6;font-weight:600}
-    #chint .ring{--p:0;--c:var(--a);width:92px;height:92px;border-radius:50%;margin:7px auto 6px;display:grid;place-items:center;background:conic-gradient(var(--c) calc(var(--p)*1%),rgba(255,255,255,.07) 0);filter:drop-shadow(0 0 10px rgba(var(--rgb),.35))}
-    #chint .ring>div{width:74px;height:74px;border-radius:50%;background:#14151b;display:grid;place-items:center;font-weight:800;font-size:19px;color:#fff;font-variant-numeric:tabular-nums}
-    #chint .abtn{grid-column:1/-1;margin-top:12px;padding:10px;border:0;border-radius:10px;font:inherit;font-weight:800;color:#0b0e14;cursor:pointer;background:linear-gradient(90deg,var(--a),#fff 160%);box-shadow:0 4px 18px rgba(var(--rgb),.35)}
+    #chint .ring{--p:0;--c:var(--a);width:74px;height:74px;border-radius:50%;margin:5px auto 4px;display:grid;place-items:center;background:conic-gradient(var(--c) calc(var(--p)*1%),rgba(255,255,255,.07) 0);filter:drop-shadow(0 0 10px rgba(var(--rgb),.35))}
+    #chint .ring>div{width:60px;height:60px;border-radius:50%;background:#14151b;display:grid;place-items:center;font-weight:800;font-size:15px;color:#fff;font-variant-numeric:tabular-nums}
+    #chint .abtn{grid-column:1/-1;margin-top:9px;padding:8px;border:0;border-radius:10px;font:inherit;font-weight:800;color:#0b0e14;cursor:pointer;background:linear-gradient(90deg,var(--a),#fff 160%);box-shadow:0 4px 18px rgba(var(--rgb),.35)}
     #chint .abtn:hover{filter:brightness(1.1)}
     #chint .sec{color:#8a8e9b;font-size:12px;font-weight:600;margin:0 0 6px}
     #chint .row{display:flex;gap:8px;margin:8px 0;align-items:center;min-height:26px}
@@ -132,8 +132,8 @@
     #chint .row .btn[data-c],#chint #ch-now,#chint #ch-clear{flex:1}
     #chint .opp{color:#a0a4b0;font-size:12px;white-space:pre-line;line-height:1.35;margin-top:4px}
     #chint .opp b{color:#fff}
-    #chint .box{background:#1b1d23;border-radius:10px;padding:12px 14px;margin-bottom:6px;cursor:pointer}
-    #chint .big{font-size:27px;font-weight:700;text-align:center;color:var(--a);line-height:1.2}
+    #chint .box{background:#1b1d23;border-radius:10px;padding:9px 11px;margin-bottom:6px;cursor:pointer}
+    #chint .big{font-size:23px;font-weight:700;text-align:center;color:var(--a);line-height:1.2}
     #chint .sub{text-align:center;color:#a0a4b0;font-size:13px}
     #chint .sub:empty{display:none}
     #chint .note{color:#8a8e9b;font-size:12px;margin-top:8px}
@@ -141,7 +141,7 @@
     #chint .bar i{display:block;height:100%;width:50%;background:#f0f0f3;transition:width .3s}
     #chint .win{text-align:center;color:#fff;font-weight:600;font-size:14px;white-space:pre-line;line-height:1.3;margin-bottom:2px}
     #chint .list{font-variant-numeric:tabular-nums}
-    #chint .list div{display:flex;gap:8px;padding:4px 9px;border-radius:7px;cursor:pointer}
+    #chint .list div{display:flex;gap:7px;padding:3px 8px;border-radius:7px;cursor:pointer}
     #chint .list div:hover{background:#ffffff0a}
     #chint .list div.pick{background:rgba(var(--rgb),.14);color:var(--a);font-weight:600}
     #chint .list .n{width:22px;color:#666a76;font-weight:400}
@@ -169,12 +169,15 @@
             <div class="sub" id="ch-mat"></div>
           </div>
           <div class="sub" id="ch-status">Starting engine\u2026</div>
-          <div id="ch-last" style="margin-top:6px;text-align:center;font-weight:800;font-size:14px;min-height:18px"></div>
           <div class="sub" id="ch-dbg" style="font-size:10px;word-break:break-all"></div>
         </div>
         <div class="col">
           <div class="list" id="ch-list"></div>
           <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
+        </div>
+        <div style="grid-column:1/-1;margin-top:8px;border-top:1px solid #23252d;padding-top:7px">
+          <div class="sub" id="ch-plan" style="text-align:left;line-height:1.5"></div>
+          <div id="ch-last" style="margin-top:4px;font-weight:700;font-size:12px;line-height:1.6"></div>
         </div>
       </div>
       <div class="pg two" data-pg="config">
@@ -227,7 +230,7 @@
         <div class="ahd">Accuracy <span>100% = the best move every time</span></div>
         <div class="acard"><div class="who">You</div><div class="ring" id="cha-mer"><div id="cha-me">\u2013</div></div><div class="sub" id="cha-men">no moves yet</div></div>
         <div class="acard"><div class="who">Opponent</div><div class="ring" id="cha-opr"><div id="cha-op">\u2013</div></div><div class="sub" id="cha-opn">no moves yet</div></div>
-        <div class="sub" id="ch-tally" style="grid-column:1/-1;margin-top:8px;line-height:1.6">Your move grades show here.</div>
+        <div class="sub" id="ch-tally" style="grid-column:1/-1;margin-top:8px;line-height:1.7">Move grades show here.</div>
         <div class="ahd">Bot check <span>how often the engine's top move was played</span></div>
         <div class="acard"><div class="who">You</div><div class="ring" id="chb-mer"><div id="chb-me">\u2013</div></div><div class="sub" id="chb-men">no moves yet</div></div>
         <div class="acard"><div class="who">Opponent</div><div class="ring" id="chb-opr"><div id="chb-op">\u2013</div></div><div class="sub" id="chb-opn">no moves yet</div></div>
@@ -295,7 +298,7 @@
       window.removeEventListener('keydown', onKey);
       if (worker) worker.terminate();
       restoreFake();
-      panel.remove(); arrow.remove(); badge.remove(); style.remove(); window.__chessHints = null;
+      panel.remove(); arrow.remove(); badge.remove(); badge2.remove(); better.remove(); style.remove(); window.__chessHints = null;
     }
   };
 
@@ -514,8 +517,15 @@
     : c.cp != null ? (c.cp > 0 ? '+' : '') + (c.cp / 100).toFixed(2) : '';
   const rankText = i => ['Best', '2nd', '3rd', '4th', '5th'][i] || (i + 1) + 'th';
 
+  // The plan: what the engine expects after the shown move, in order.
+  function showPlan(c) {
+    const pv = c && c.pv ? c.pv.slice(0, 4) : [];
+    $('ch-plan').innerHTML = pv.length < 2 ? '' : '<b>Plan</b> ' + pv.map((m, i) =>
+      `<span style="white-space:nowrap">${i ? 'then ' : 'first '}${i % 2 ? 'they' : 'you'} <b>${m.slice(0, 2)}\u2192${m.slice(2, 4)}</b></span>`).join(', ');
+  }
   function render(r, idx) {
     const c = r.cands[idx];
+    showPlan(c);
     const big = $('ch-best');
     big.textContent = c ? moveText(c.move) : '\u2013';
     big.classList.remove('cut'); void big.offsetWidth; if (c) big.classList.add('cut');
@@ -813,7 +823,7 @@
     if (!pd || pd.done || !pd.cands || placementOf(b) === pd.place) return;
     pd.done = true;
     const mv = moveBetween(pd.board, b, oppColor());
-    if (mv) addAcc(S.acc.opp, pd.cands, mv, 'waitOpp', placementOf(b));           // accuracy counts every move, opening and obvious ones too
+    if (mv) addAcc(S.acc.opp, pd.cands, mv, 'waitOpp', placementOf(b), pd.board);           // accuracy counts every move, opening and obvious ones too
     // Plain search gives one line only (it is what the panel falls back to when the full search fails here).
     // The check used to need two lines, so in plain search it never counted a single move.
     if (!mv || pd.obvious || (!pd.plain && pd.cands.length < 2)) return;   // unclear, forced or obvious moves tell us nothing
@@ -859,56 +869,89 @@
     return matDiff(b, col) - before <= -2;
   }
   // drop = winning chances given away, in points out of 100. The limits are chess.com's published ones
-  // (0.02 / 0.05 / 0.10 / 0.20 of expected score).
-  function gradeMove(drop, info) {
-    const a = S.acc, c = info.cand, cs = info.cands;
+  // (0.02 / 0.05 / 0.10 / 0.20 of expected score). Both players' moves are graded; side is 'me' or 'opp'.
+  const BAD = { Inaccuracy: 1, Mistake: 1, Miss: 1, Blunder: 1 };
+  function gradeMove(side, drop, info) {
+    const a = S.acc, c = info.cand, cs = info.cands, col = side === 'me' ? S.color : oppColor();
     let g;
     if (info.i === 0 || drop <= 0.5) {
       const cp = c ? accCp(c) : 0;
       // Great: the only move that keeps the position (the next best line is much worse)
       const onlyMove = cs && cs.length > 1 && winPct(accCp(cs[0])) - winPct(accCp(cs[1])) >= 10;
-      g = c && cp > -50 && cp < 700 && isSacrifice(info.board, c.pv, S.color) ? 'Brilliant' : onlyMove ? 'Great' : 'Best';
+      g = c && cp > -50 && cp < 700 && isSacrifice(info.board, c.pv, col) ? 'Brilliant' : onlyMove ? 'Great' : 'Best';
     } else g = drop <= 2 ? 'Excellent' : drop <= 5 ? 'Good' : drop <= 10 ? 'Inaccuracy' : drop <= 20 ? 'Mistake' : 'Blunder';
-    // Miss: the opponent had just gone wrong and this move let them off
-    if (g === 'Mistake' && a.oppDrop >= 10) g = 'Miss';
+    // Miss: the other side had just gone wrong and this move let them off
+    if (g === 'Mistake' && a.prevDrop[side === 'me' ? 'opp' : 'me'] >= 10) g = 'Miss';
     // Book: a sound move in the first moves of the game (there is no opening book here, so this is by move number)
-    if (a.me.n <= 5 && (g === 'Best' || g === 'Excellent' || g === 'Good')) g = 'Book';
-    a.grades[g] = (a.grades[g] || 0) + 1;
-    a.last = { g, mv: info.mv };
+    if (a[side].n <= 5 && (g === 'Best' || g === 'Excellent' || g === 'Good')) g = 'Book';
+    a.prevDrop[side] = drop;
+    const tally = side === 'me' ? a.grades : a.oppGrades;
+    tally[g] = (tally[g] || 0) + 1;
+    // for a bad move, remember what the engine wanted instead
+    a[side === 'me' ? 'last' : 'oppLast'] = { g, mv: info.mv, better: BAD[g] && info.best && info.best.slice(0, 4) !== info.mv ? info.best : '' };
     showGrades();
   }
+  const gradeLine = (who, l) => {
+    if (!l) return '';
+    const [col, mark] = GRADES[l.g], plain = l.g === 'Best' || l.g === 'Book' || l.g === 'Great' || l.g === 'Good' || l.g === 'Excellent';
+    return `<div style="color:${col}"><span class="gb" style="background:${col}">${mark}</span>${who} ${l.mv.slice(0, 2)}\u2192${l.mv.slice(2, 4)}: ` +
+      `${/^[AEI]/.test(l.g) ? 'an' : 'a'} ${l.g.toLowerCase()}${plain ? ' move' : ''}` +
+      (l.better ? `<span style="color:#c9ccd6;font-weight:500"> \u00b7 better was <b style="color:#fff">${l.better.slice(0, 2)}\u2192${l.better.slice(2, 4)}</b></span>` : '') + '</div>';
+  };
+  const tallyLine = (who, t) => {
+    const parts = Object.keys(GRADES).filter(g => t[g])
+      .map(g => `<span style="white-space:nowrap;color:${GRADES[g][0]}"><span class="gb" style="background:${GRADES[g][0]}">${GRADES[g][1]}</span>${t[g]} ${g}</span>`);
+    return parts.length ? `<div><b style="color:#fff">${who}</b> &nbsp;${parts.join(' &nbsp; ')}</div>` : '';
+  };
   function showGrades() {
-    const l = S.acc.last, el = $('ch-last');
-    el.innerHTML = l ? `<span class="gb" style="background:${GRADES[l.g][0]}">${GRADES[l.g][1]}</span>${l.mv.slice(0, 2)} \u2192 ${l.mv.slice(2, 4)} is ${/^[AEI]/.test(l.g) ? 'an' : 'a'} ${l.g.toLowerCase()}${l.g === 'Best' || l.g === 'Book' || l.g === 'Great' || l.g === 'Good' || l.g === 'Excellent' ? ' move' : ''}` : '';
-    el.style.color = l ? GRADES[l.g][0] : '';
-    $('ch-tally').innerHTML = Object.keys(GRADES).filter(g => S.acc.grades[g])
-      .map(g => `<span style="white-space:nowrap;color:${GRADES[g][0]}"><span class="gb" style="background:${GRADES[g][0]}">${GRADES[g][1]}</span>${S.acc.grades[g]} ${g}</span>`).join(' &nbsp; ') || 'Your move grades show here.';
+    const a = S.acc;
+    $('ch-last').innerHTML = gradeLine('You', a.last) + gradeLine('They', a.oppLast);
+    $('ch-tally').innerHTML = (tallyLine('You', a.grades) + tallyLine('Opponent', a.oppGrades)) || 'Move grades show here.';
     drawBadge();
   }
-  // the round mark on the square the move landed on, like in chess.com's review
-  const badge = document.createElement('div');
-  badge.style.cssText = 'position:fixed;z-index:2147483645;display:none;border-radius:50%;color:#fff;font:800 12px/1 system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.45);border:1.5px solid rgba(255,255,255,.85)';
-  document.documentElement.append(badge);
+  // the round marks on the squares the last moves landed on, like in chess.com's review, plus a thin
+  // dashed arrow for the move that would have been better than my last bad one
+  const mkBadge = () => {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;z-index:2147483645;display:none;place-items:center;border-radius:50%;color:#fff;font:800 12px/1 system-ui,sans-serif;text-align:center;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.45);border:1.5px solid rgba(255,255,255,.85)';
+    document.documentElement.append(d);
+    return d;
+  };
+  const badge = mkBadge(), badge2 = mkBadge();
+  const better = document.createElementNS(SVG_NS, 'svg');
+  better.style.cssText = 'position:fixed;z-index:2147483644;display:none;pointer-events:none';
+  document.documentElement.append(better);
+  function putBadge(el, l, r, size) {
+    if (!l) { el.style.display = 'none'; return; }
+    const c = local(l.mv.slice(2, 4), size), d = Math.max(16, size * 0.36);
+    el.style.display = 'grid';
+    el.style.width = el.style.height = d + 'px';
+    el.style.fontSize = d * 0.52 + 'px';
+    el.style.left = r.left + c.x + size * 0.5 - d * 0.75 + 'px';
+    el.style.top = r.top + c.y - size * 0.5 - d * 0.25 + 'px';
+    el.style.background = GRADES[l.g][0];
+    el.textContent = GRADES[l.g][1];
+  }
   function drawBadge() {
-    const l = S.acc.last;
-    if (!l || !S.boardEl) { badge.style.display = 'none'; return; }
-    const r = S.boardEl.getBoundingClientRect(), size = r.width / 8, c = local(l.mv.slice(2, 4), size), d = Math.max(16, size * 0.36);
-    badge.style.display = 'grid'; badge.style.placeItems = 'center';
-    badge.style.width = badge.style.height = d + 'px';
-    badge.style.fontSize = d * 0.52 + 'px';
-    badge.style.left = r.left + c.x + size * 0.5 - d * 0.75 + 'px';
-    badge.style.top = r.top + c.y - size * 0.5 - d * 0.25 + 'px';
-    badge.style.background = GRADES[l.g][0];
-    badge.textContent = GRADES[l.g][1];
+    const a = S.acc;
+    if (!S.boardEl) { badge.style.display = badge2.style.display = better.style.display = 'none'; return; }
+    const r = S.boardEl.getBoundingClientRect(), size = r.width / 8;
+    putBadge(badge, a.last, r, size); putBadge(badge2, a.oppLast, r, size);
+    const bm = a.last && a.last.better;
+    if (!bm) { better.style.display = 'none'; return; }
+    const p = local(bm.slice(0, 2), size), q = local(bm.slice(2, 4), size);
+    better.style.display = '';
+    better.style.left = r.left + 'px'; better.style.top = r.top + 'px';
+    better.setAttribute('width', r.width); better.setAttribute('height', r.height);
+    better.innerHTML = `<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}" stroke="#81b64c" stroke-width="${size * 0.09}" stroke-dasharray="${size * 0.16} ${size * 0.12}" stroke-linecap="round" opacity=".85"/>` +
+      `<circle cx="${q.x}" cy="${q.y}" r="${size * 0.16}" fill="#81b64c" opacity=".9"/>`;
   }
 
   function countAcc(who, bestCp, cp, info) {
     const drop = Math.max(0, winPct(bestCp) - winPct(cp));
     who.n++;
     who.sum += Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
-    if (info && who === S.acc.me) gradeMove(drop, info);
-    if (who === S.acc.opp) S.acc.oppDrop = drop;                  // remembered for "Miss"
-    else S.acc.oppDrop = 0;
+    if (info) gradeMove(who === S.acc.me ? 'me' : 'opp', drop, info);
     showAcc();
   }
   // A move that is one of the engine's lines is scored from that line. Any other move (usually a mistake) has
@@ -917,15 +960,15 @@
   function addAcc(who, cands, mv, slot, place, board) {
     if (!cands || !cands.length) return;
     const i = cands.findIndex(c => c.move.slice(0, 4) === mv);
-    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]), { mv, i, cand: cands[i], cands, board });
-    else S.acc[slot] = { best: accCp(cands[0]), place, mv };
+    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]), { mv, i, cand: cands[i], cands, board, best: cands[0].move });
+    else S.acc[slot] = { best: accCp(cands[0]), place, mv, bestMove: cands[0].move };
   }
   // the position after the waiting move was analysed for the side now to move: its score, turned around
   function settleAcc(who, slot, place, cands) {
     const w = S.acc[slot];
     if (!w || !cands || !cands.length) return;
     S.acc[slot] = null;
-    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]), { mv: w.mv, i: -1 });
+    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]), { mv: w.mv, i: -1, best: w.bestMove });
   }
   // my move: compare the board now with the one I was given a suggestion for
   function scoreMine(b) {
@@ -1001,7 +1044,7 @@
     if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
     if (S.busy) return;
     // new game on the board: start the opponent check again
-    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; S.acc.waitMe = null; S.acc.waitOpp = null; S.acc.grades = {}; S.acc.last = null; S.acc.oppDrop = 0; showGrades(); showAcc(); }
+    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; S.acc.waitMe = null; S.acc.waitOpp = null; S.acc.grades = {}; S.acc.oppGrades = {}; S.acc.last = null; S.acc.oppLast = null; S.acc.prevDrop = { me: 0, opp: 0 }; showGrades(); showAcc(); }
     if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < OPP_SKIP || S.mineChk.n || S.mineChk.skipLeft < OPP_SKIP)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; S.mineChk = { n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; showOpp(); }
     const mine = isMyTurn(b);
     if (mine !== null) scoreMine(b);
