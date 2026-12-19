@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      6.3
+// @version      6.7
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -45,6 +45,7 @@
     analyzedKey: '', sug: null, lastR: null, dead: false,
     dbgN: 0, dbgLast: '', safe: false, theme: 'forest', arrowOn: true, miss: 0,
     opp: { pend: null, n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },
+    mineChk: { n: 0, top1: 0, top3: 0, skipLeft: 4, plain: false },            // the same bot check, for my own moves
     acc: { me: { n: 0, sum: 0 }, opp: { n: 0, sum: 0 }, pend: null, win: true },   // accuracy of both players   // opponent engine-match tracker
     arr: { shape: 'blade', color: '', width: 100, alpha: 85, squares: true, img: '', count: 1 },   // color '' = same as panel colour
     fake: { on: false, name: '', elo: '', pic: '', oname: '', oelo: '', opic: '' },
@@ -145,6 +146,7 @@
       <div class="side">
         <button data-tab="main" class="act">Main</button>
         <button data-tab="config">Settings</button>
+        <button data-tab="acc">Accuracy</button>
         <button data-tab="profile">Profile</button>
       </div>
       <div class="pg show cols" data-pg="main" style="align-items:start">
@@ -162,8 +164,6 @@
         <div class="col">
           <div class="list" id="ch-list"></div>
           <div class="row"><span class="lbl">Auto-suggest</span><button class="tg on" id="ch-auto"></button></div>
-          <div class="row"><span class="lbl">Accuracy window</span><button class="tg on" id="ch-accw"></button></div>
-          <div class="opp" id="ch-opp" title="How often the opponent played the engine's top move. A high number is a hint, not proof.">Opponent check: waiting for moves</div>
         </div>
       </div>
       <div class="pg two" data-pg="config">
@@ -211,6 +211,15 @@
         <div class="row"><span class="lbl">Skill <span id="ch-elov">2000</span></span><input id="ch-elo" type="range" min="1400" max="4000" step="10" value="2000"></div>
         <div class="row"><span class="lbl">Mistakes <span id="ch-missv">0%</span></span><input id="ch-miss" type="range" min="0" max="50" step="5" value="0"></div>
         <input id="ch-aimgf" type="file" accept="image/*" style="display:none">
+      </div>
+      <div class="pg cols" data-pg="acc" style="align-items:start">
+        <div class="box" style="text-align:center"><div class="sub">You</div><div class="big" id="cha-me">\u2013</div><div class="sub" id="cha-men">no moves yet</div></div>
+        <div class="box" style="text-align:center"><div class="sub">Opponent</div><div class="big" id="cha-op">\u2013</div><div class="sub" id="cha-opn">no moves yet</div></div>
+        <div class="sub" style="grid-column:1/-1;margin-top:8px">Accuracy: 100% = the best move was played every time.</div>
+        <div class="sub" style="grid-column:1/-1;margin:14px 0 6px;font-weight:700;color:#fff;font-size:14px">Bot check \u00b7 how often the engine's top move was played</div>
+        <div class="box" style="text-align:center" title="A high number is a hint, not proof."><div class="sub">You</div><div class="big" id="chb-me">\u2013</div><div class="sub" id="chb-men">waiting for moves</div></div>
+        <div class="box" style="text-align:center" title="A high number is a hint, not proof."><div class="sub">Opponent</div><div class="big" id="chb-op">\u2013</div><div class="sub" id="chb-opn">waiting for moves</div></div>
+        <div class="sub" style="grid-column:1/-1;margin-top:8px">A real person is usually 30\u201350%. High match and high accuracy together point to an engine.</div>
       </div>
       <div class="pg cols" data-pg="profile" style="align-items:start">
         <div class="col">
@@ -266,7 +275,6 @@
     destroy() {
       S.dead = true;
       clearInterval(S.timer);
-      window.removeEventListener('mousemove', accMove); window.removeEventListener('mouseup', accUp); accBox.remove();
       window.removeEventListener('mousemove', mm);
       window.removeEventListener('mouseup', mu);
       window.removeEventListener('resize', onResize);
@@ -640,7 +648,8 @@
       if (!now || keyOf(now) !== key) { setStatus('Position changed \u2013 rethinking'); S.analyzedKey = ''; return; }
       if (!r.cands.length) { clearSuggestion(); S.lastR = null; render({ cands: [], depth: 0 }, -1); setStatus('No legal moves'); return; }
       r.board = b;
-      S.acc.pend = { place: placementOf(b), board: { ...b }, cands: r.cands, plain: S.safe };   // to rate the move I really play
+      settleAcc(S.acc.opp, 'waitOpp', placementOf(b), r.cands);
+      S.acc.pend = { place: placementOf(b), board: { ...b }, cands: r.cands, plain: S.safe, obvious: !!r.obvious };   // to rate the move I really play
       const idx = pickIndex(r);
       S.lastR = r;
       showWinning(r.cands[0]);
@@ -750,19 +759,22 @@
     return from.length === 1 && to.length === 1 ? from[0] + to[0] : null;
   }
 
+  // Bot check for both players: how often the move was the engine's first choice.
   function showOpp() {
-    const o = S.opp;
-    if (!o.n) {
-      $('ch-opp').textContent = o.skipLeft > 0
-        ? `Opponent check: skipping the opening (${OPP_SKIP - o.skipLeft}/${OPP_SKIP} moves)`
-        : 'Opponent check: watching, no countable move yet';
-      return;
-    }
-    const p1 = Math.round(o.top1 / o.n * 100), p3 = Math.round(o.top3 / o.n * 100);
-    // a percentage is shown from the first counted move, but it means little until OPP_MIN moves are in
-    const word = o.n < OPP_MIN ? `too early to say (${o.n}/${OPP_MIN})` : p1 >= 75 && o.n >= 15 ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
-    const top3 = o.plain ? '' : `${p3}% in top 3 \u00b7 `;
-    $('ch-opp').innerHTML = `Opponent engine match: <b>${p1}%</b>\n${top3}${o.n} moves \u00b7 ${word}`;
+    const one = (o, big, small) => {
+      if (!o.n) {
+        $(big).textContent = '\u2013';
+        $(small).textContent = o.skipLeft > 0 ? `skipping the opening (${OPP_SKIP - o.skipLeft}/${OPP_SKIP})` : 'no countable move yet';
+        return;
+      }
+      const p1 = Math.round(o.top1 / o.n * 100), p3 = Math.round(o.top3 / o.n * 100);
+      // shown from the first counted move, but it means little until OPP_MIN moves are in
+      const word = o.n < OPP_MIN ? `too early to say (${o.n}/${OPP_MIN})` : p1 >= 75 && o.n >= 15 ? 'very engine-like' : p1 >= 60 ? 'strong play' : 'looks normal';
+      $(big).textContent = p1 + '%';
+      $(big).style.color = o.n >= OPP_MIN && p1 >= 75 && o.n >= 15 ? '#ff6b6b' : '';
+      $(small).textContent = (o.plain ? '' : `${p3}% in top 3 \u00b7 `) + `${o.n} moves \u00b7 ${word}`;
+    };
+    one(S.mineChk, 'chb-me', 'chb-men'); one(S.opp, 'chb-op', 'chb-opn');
   }
 
   // opponent to move: get the engine's view of this position (once per position)
@@ -772,7 +784,7 @@
     const pend = o.pend = { place, board: { ...b }, cands: null, obvious: false, done: false, plain: S.safe };
     S.busy = true;
     analyze(fenFor(b, oppColor()), S.safe, 700)
-      .then(r => { pend.cands = r.cands; pend.obvious = r.obvious; })
+      .then(r => { pend.cands = r.cands; pend.obvious = r.obvious; settleAcc(S.acc.me, 'waitMe', place, r.cands); })
       .catch(() => {})
       .finally(() => { S.busy = false; });
   }
@@ -783,7 +795,7 @@
     if (!pd || pd.done || !pd.cands || placementOf(b) === pd.place) return;
     pd.done = true;
     const mv = moveBetween(pd.board, b, oppColor());
-    if (mv) addAcc(S.acc.opp, pd.cands, mv, pd.plain);           // accuracy counts every move, opening and obvious ones too
+    if (mv) addAcc(S.acc.opp, pd.cands, mv, 'waitOpp', placementOf(b));           // accuracy counts every move, opening and obvious ones too
     // Plain search gives one line only (it is what the panel falls back to when the full search fails here).
     // The check used to need two lines, so in plain search it never counted a single move.
     if (!mv || pd.obvious || (!pd.plain && pd.cands.length < 2)) return;   // unclear, forced or obvious moves tell us nothing
@@ -796,22 +808,32 @@
     showOpp();
   }
 
-  // ---- accuracy (own window) ----
+  // ---- accuracy (its own tab in the panel) ----
   // Each move is compared with the engine's best move in that position. The loss in winning chances is turned
   // into a 0-100 score with the usual accuracy curve, and the window shows the average for each player.
   const accCp = c => c.cp != null ? Math.max(-1500, Math.min(1500, c.cp)) : (c.mate > 0 ? 1500 : -1500);
   const winPct = cp => 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
-  function addAcc(who, cands, mv, plain) {
-    if (!cands || !cands.length) return;
-    const i = cands.findIndex(c => c.move.slice(0, 4) === mv);
-    let cp;
-    if (i >= 0) cp = accCp(cands[i]);
-    else if (plain) return;                                      // one line only: a different move cannot be scored
-    else cp = accCp(cands[cands.length - 1]) - 40;               // not among the engine's lines: worse than the worst of them
-    const drop = Math.max(0, winPct(accCp(cands[0])) - winPct(cp));
+  function countAcc(who, bestCp, cp) {
+    const drop = Math.max(0, winPct(bestCp) - winPct(cp));
     who.n++;
     who.sum += Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
     showAcc();
+  }
+  // A move that is one of the engine's lines is scored from that line. Any other move (usually a mistake) has
+  // no score yet, so it waits until the position after it has been looked at: `slot` holds it until then.
+  // Before v6.4 such moves were guessed as "a bit worse than the worst line", which hid real blunders.
+  function addAcc(who, cands, mv, slot, place) {
+    if (!cands || !cands.length) return;
+    const i = cands.findIndex(c => c.move.slice(0, 4) === mv);
+    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]));
+    else S.acc[slot] = { best: accCp(cands[0]), place };
+  }
+  // the position after the waiting move was analysed for the side now to move: its score, turned around
+  function settleAcc(who, slot, place, cands) {
+    const w = S.acc[slot];
+    if (!w || !cands || !cands.length) return;
+    S.acc[slot] = null;
+    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]));
   }
   // my move: compare the board now with the one I was given a suggestion for
   function scoreMine(b) {
@@ -819,43 +841,25 @@
     if (!pd || placementOf(b) === pd.place) return;
     S.acc.pend = null;
     const mv = moveBetween(pd.board, b, S.color);
-    if (mv) addAcc(S.acc.me, pd.cands, mv, pd.plain);
+    if (mv) addAcc(S.acc.me, pd.cands, mv, 'waitMe', placementOf(b));
+    const o = S.mineChk;
+    if (!mv || pd.obvious || (!pd.plain && pd.cands.length < 2)) return;   // same rules as for the opponent
+    if (o.skipLeft > 0) { o.skipLeft--; showOpp(); return; }
+    if (pd.plain) o.plain = true;
+    const i = pd.cands.findIndex(c => c.move.slice(0, 4) === mv);
+    o.n++;
+    if (i === 0) o.top1++;
+    if (i >= 0 && i < 3) o.top3++;
+    showOpp();
   }
-  const accBox = document.createElement('div');
-  accBox.id = 'chint-acc';
-  accBox.style.cssText = 'position:fixed;left:16px;bottom:16px;width:210px;z-index:2147483646;background:#15161b;color:#e3e5eb;border:1px solid #2a2d38;border-radius:12px;font:13px/1.4 system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.5);user-select:none';
-  accBox.innerHTML = `
-    <div id="cha-hd" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;cursor:move;border-bottom:1px solid #2a2d38"><b style="color:#fff">Accuracy</b><button id="cha-x" style="background:none;border:0;color:#8a8e9b;font-size:16px;cursor:pointer;padding:0">\u00d7</button></div>
-    <div style="padding:10px 12px">
-      <div style="display:flex;justify-content:space-between;align-items:baseline"><span>You</span><b id="cha-me" style="font-size:22px;color:#3ddc97">\u2013</b></div>
-      <div id="cha-men" style="color:#8a8e9b;font-size:11px;margin-bottom:8px">no moves yet</div>
-      <div style="display:flex;justify-content:space-between;align-items:baseline"><span>Opponent</span><b id="cha-op" style="font-size:22px;color:#fff">\u2013</b></div>
-      <div id="cha-opn" style="color:#8a8e9b;font-size:11px">no moves yet</div>
-    </div>`;
-  document.documentElement.append(accBox);
   function showAcc() {
-    const a = S.acc, q = id => accBox.querySelector('#' + id);
+    const a = S.acc, q = $;
     const line = (w, big, small) => {
       q(big).textContent = w.n ? (w.sum / w.n).toFixed(1) + '%' : '\u2013';
       q(small).textContent = w.n ? `${w.n} move${w.n === 1 ? '' : 's'}` : 'no moves yet';
     };
     line(a.me, 'cha-me', 'cha-men'); line(a.opp, 'cha-op', 'cha-opn');
-    accBox.style.display = a.win ? '' : 'none';
-    $('ch-accw').classList.toggle('on', a.win);
   }
-  accBox.querySelector('#cha-x').onclick = () => { S.acc.win = false; showAcc(); };
-  let accDrag = null;
-  accBox.querySelector('#cha-hd').addEventListener('mousedown', e => {
-    if (e.target.id === 'cha-x') return;
-    const r = accBox.getBoundingClientRect();
-    accDrag = [e.clientX - r.left, e.clientY - r.top]; e.preventDefault();
-  });
-  const accMove = e => {
-    if (!accDrag) return;
-    accBox.style.left = Math.max(0, e.clientX - accDrag[0]) + 'px'; accBox.style.top = Math.max(0, e.clientY - accDrag[1]) + 'px'; accBox.style.bottom = 'auto';
-  };
-  const accUp = () => { accDrag = null; };
-  window.addEventListener('mousemove', accMove); window.addEventListener('mouseup', accUp);
 
   // ---- loop: keep the arrow on the board, suggest when it's my turn ----
   function tick() {
@@ -873,8 +877,8 @@
     if (S.busy && !$('ch-dbg').textContent.startsWith('try1')) $('ch-dbg').textContent = `engine lines: ${S.dbgN} "${S.dbgLast}"`;
     if (S.busy) return;
     // new game on the board: start the opponent check again
-    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; showAcc(); }
-    if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < OPP_SKIP)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; showOpp(); }
+    if (placementOf(b) === START && (S.acc.me.n || S.acc.opp.n)) { S.acc.me = { n: 0, sum: 0 }; S.acc.opp = { n: 0, sum: 0 }; S.acc.pend = null; S.acc.waitMe = null; S.acc.waitOpp = null; showAcc(); }
+    if (placementOf(b) === START && (S.opp.n || S.opp.skipLeft < OPP_SKIP || S.mineChk.n || S.mineChk.skipLeft < OPP_SKIP)) { S.opp = { pend: null, n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; S.mineChk = { n: 0, top1: 0, top3: 0, skipLeft: OPP_SKIP, plain: false }; showOpp(); }
     const mine = isMyTurn(b);
     if (mine !== null) scoreMine(b);
     if (mine === false) { if (PREM) watchOpp(b); if (S.auto && !S.sug) setStatus('Opponent to move\u2026'); return; }
@@ -1006,7 +1010,6 @@
     clearSuggestion();
   };
   $('ch-clear').onclick = () => clearSuggestion();
-  $('ch-accw').onclick = () => { S.acc.win = !S.acc.win; showAcc(); };
   showAcc();
   $('ch-auto').onclick = () => { S.auto = !S.auto; paintAuto(); if (!S.auto) setStatus('Auto-suggest off \u2013 press Suggest now'); };
 
