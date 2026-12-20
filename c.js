@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chess.com Hints
 // @namespace    local
-// @version      7.3
+// @version      7.5
 // @description  Suggests your move on chess.com with an arrow (best, 2nd, 3rd...). Never moves for you.
 // @match        https://www.chess.com/*
 // @match        https://chess.com/*
@@ -936,34 +936,58 @@
     for (const sq in b) { const p = b[sq]; if (p) d += MAT[p.toLowerCase()] * (isCol(p, col) ? 1 : -1); }
     return d;
   };
-  // does the engine's line start with me giving up 2+ points of material that I do not get straight back?
+  // A real sacrifice, judged on the engine's line 5 to 7 half-moves deep (ending on my own move):
+  // a piece of mine (not a pawn) is taken, and at the end of the line I am still 2+ points of material down.
+  // Before v7.4 only 3 half-moves were looked at, so a piece that was simply won back one move later
+  // (a delayed trade, an in-between check) was wrongly called a sacrifice.
   function isSacrifice(board, pv, col) {
-    if (!board || !pv || pv.length < 3) return false;
-    const b = { ...board }, before = matDiff(b, col);
-    for (const m of pv.slice(0, 3)) {
-      const from = m.slice(0, 2), to = m.slice(2, 4), p = b[from];
-      if (!p) return false;
-      delete b[from];
-      b[to] = m[4] ? (p === p.toUpperCase() ? m[4].toUpperCase() : m[4]) : p;
+    if (!board || !pv || pv.length < 5) return false;
+    const b = { ...board }, before = matDiff(b, col), n = pv.length >= 7 ? 7 : 5;
+    let pieceLost = false;
+    for (let i = 0; i < n; i++) {
+      const m = pv[i], t = b[m.slice(2, 4)];
+      if (i % 2 && t && isCol(t, col) && MAT[t.toLowerCase()] >= 3) pieceLost = true;
+      if (!bookApply(b, m)) return false;
     }
-    return matDiff(b, col) - before <= -2;
+    return pieceLost && matDiff(b, col) - before <= -2;
   }
-  // drop = winning chances given away, in points out of 100. The limits are chess.com's published ones
-  // (0.02 / 0.05 / 0.10 / 0.20 of expected score). Both players' moves are graded; side is 'me' or 'opp'.
+  // Grades follow chess.com's published rules ("How are moves classified?", Classification V2).
+  // drop = expected points lost, here in points out of 100:
+  //   Best 0 | Excellent up to 2 | Good up to 5 | Inaccuracy up to 10 | Mistake up to 20 | Blunder above 20
+  // Brilliant, Great, Miss and Book have rules of their own, below. Both players' moves are graded; side is 'me' or 'opp'.
   const BAD = { Inaccuracy: 1, Mistake: 1, Miss: 1, Blunder: 1 };
+  const WIN_AT = 75, LOSE_AT = 25;                       // winning chances that count as a winning / losing position
+  const zone = wp => wp >= WIN_AT ? 2 : wp <= LOSE_AT ? 0 : 1;
+  // every position of the built-in openings -> the opening moves known there (a small opening book for "Book")
+  let BOOKSET = null;
+  function inBook(from, mv) {
+    if (!BOOKSET) {
+      BOOKSET = {};
+      for (const col of ['w', 'b']) for (const name in OPENINGS[col]) for (const line of OPENINGS[col][name]) {
+        const b = bookStart();
+        for (const m of line.split(' ')) { const k = placementOf(b); (BOOKSET[k] = BOOKSET[k] || {})[m] = 1; if (!bookApply(b, m)) break; }
+      }
+    }
+    return !!(from && BOOKSET[from] && BOOKSET[from][mv]);
+  }
   function gradeMove(side, drop, info) {
-    const a = S.acc, c = info.cand, cs = info.cands, col = side === 'me' ? S.color : oppColor();
-    let g;
-    if (info.i === 0 || drop <= 0.5) {
-      const cp = c ? accCp(c) : 0;
-      // Great: the only move that keeps the position (the next best line is much worse)
-      const onlyMove = cs && cs.length > 1 && winPct(accCp(cs[0])) - winPct(accCp(cs[1])) >= 10;
-      g = c && cp > -50 && cp < 700 && isSacrifice(info.board, c.pv, col) ? 'Brilliant' : onlyMove ? 'Great' : 'Best';
-    } else g = drop <= 2 ? 'Excellent' : drop <= 5 ? 'Good' : drop <= 10 ? 'Inaccuracy' : drop <= 20 ? 'Mistake' : 'Blunder';
-    // Miss: the other side had just gone wrong and this move let them off
-    if (g === 'Mistake' && a.prevDrop[side === 'me' ? 'opp' : 'me'] >= 10) g = 'Miss';
-    // Book: a sound move in the first moves of the game (there is no opening book here, so this is by move number)
-    if (a[side].n <= 5 && (g === 'Best' || g === 'Excellent' || g === 'Good')) g = 'Book';
+    const a = S.acc, c = info.cand, cs = info.cands, col = side === 'me' ? S.color : oppColor(), other = side === 'me' ? 'opp' : 'me';
+    const bestWp = info.bestWp, afterWp = info.afterWp;
+    const secondWp = cs && cs.length > 1 ? winPct(accCp(cs[1])) : null;
+    let g = info.i === 0 || drop <= 0.01 ? 'Best' : drop <= 2 ? 'Excellent' : drop <= 5 ? 'Good' : drop <= 10 ? 'Inaccuracy' : drop <= 20 ? 'Mistake' : 'Blunder';
+    // Great: critical to the game. The best move, and without it the position drops a class
+    // (winning -> equal, equal -> losing), or every other move is a mistake. A plain recapture does not count.
+    const theirLast = a[other === 'me' ? 'last' : 'oppLast'];
+    const recapture = theirLast && theirLast.mv.slice(2, 4) === info.mv.slice(2, 4);
+    if (g === 'Best' && secondWp != null && !recapture && (zone(bestWp) > zone(secondWp) || bestWp - secondWp >= 20)) g = 'Great';
+    // Brilliant: a good piece sacrifice, the best or nearly best move; not a bad position afterwards,
+    // and not completely winning even without it. Never from the quick fallback search (too shallow to trust).
+    if ((g === 'Best' || g === 'Great' || g === 'Excellent') && c && !S.safe && afterWp >= 45 &&
+        (secondWp != null ? secondWp < 90 : bestWp < 90) && isSacrifice(info.board, c.pv, col)) g = 'Brilliant';
+    // Miss: the other side had just gone wrong, a winning position was there, and this move did not take it
+    if (BAD[g] && a.prevDrop[other] >= 10 && zone(bestWp) === 2 && zone(afterWp) < 2 && (g !== 'Blunder' || zone(afterWp) === 1)) g = 'Miss';
+    // Book: a move from the opening book
+    if (inBook(info.from, info.mv)) g = 'Book';
     a.prevDrop[side] = drop;
     const tally = side === 'me' ? a.grades : a.oppGrades;
     tally[g] = (tally[g] || 0) + 1;
@@ -1031,7 +1055,7 @@
     const drop = Math.max(0, winPct(bestCp) - winPct(cp));
     who.n++;
     who.sum += Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
-    if (info) gradeMove(who === S.acc.me ? 'me' : 'opp', drop, info);
+    if (info) { info.bestWp = winPct(bestCp); info.afterWp = winPct(cp); gradeMove(who === S.acc.me ? 'me' : 'opp', drop, info); }
     showAcc();
   }
   // A move that is one of the engine's lines is scored from that line. Any other move (usually a mistake) has
@@ -1040,15 +1064,15 @@
   function addAcc(who, cands, mv, slot, place, board) {
     if (!cands || !cands.length) return;
     const i = cands.findIndex(c => c.move.slice(0, 4) === mv);
-    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]), { mv, i, cand: cands[i], cands, board, best: cands[0].move });
-    else S.acc[slot] = { best: accCp(cands[0]), place, mv, bestMove: cands[0].move };
+    if (i >= 0) countAcc(who, accCp(cands[0]), accCp(cands[i]), { mv, i, cand: cands[i], cands, board, best: cands[0].move, from: board ? placementOf(board) : '' });
+    else S.acc[slot] = { best: accCp(cands[0]), place, mv, bestMove: cands[0].move, from: board ? placementOf(board) : '' };
   }
   // the position after the waiting move was analysed for the side now to move: its score, turned around
   function settleAcc(who, slot, place, cands) {
     const w = S.acc[slot];
     if (!w || !cands || !cands.length) return;
     S.acc[slot] = null;
-    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]), { mv: w.mv, i: -1, best: w.bestMove });
+    if (w.place === place) countAcc(who, w.best, -accCp(cands[0]), { mv: w.mv, i: -1, best: w.bestMove, from: w.from });
   }
   // my move: compare the board now with the one I was given a suggestion for
   function scoreMine(b) {
